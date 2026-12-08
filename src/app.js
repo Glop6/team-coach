@@ -434,7 +434,7 @@ function useActionOps() {
 
 function ownerName(idx, a) {
   const o = a.owner_id ? idx.person(a.owner_id) : null;
-  return o ? o.full_name : a.owner_id ? t("Otro líder") : "Gus";
+  return o ? o.full_name : a.owner_id ? t("Otra persona") : "Gus";   // Cambio 45: puede ser alguien de otro grupo
 }
 
 function OwnerSelect({ a, onChange }) {
@@ -1134,8 +1134,8 @@ function mensajesSlack(m, acts, idx, myPid) {
     porPersona.set(quien, [...(porPersona.get(quien) ?? []), a]);
   }
   for (const [pid, xs] of porPersona) {
-    const p = idx.person(pid);
-    out.push({ key: pid, to: p?.full_name ?? "—", text: `Hi ${firstName(p?.full_name ?? "")}! Your next steps from ${que} on ${fechaEN(m.meeting_date)}:\n${xs.map(linea).join("\n")}` });
+    const nombre = idx.person(pid)?.full_name ?? m.analysis?.nombres?.[pid] ?? "";   // Cambio 45: también otro grupo
+    out.push({ key: pid, to: nombre || "—", text: `Hi${nombre ? " " + firstName(nombre) : ""}! Your next steps from ${que} on ${fechaEN(m.meeting_date)}:\n${xs.map(linea).join("\n")}` });
   }
   return out;
 }
@@ -1349,7 +1349,8 @@ function ReviewIA({ id }) {
     .map((a) => {
       const pid = isAdmin ? valid(a.person_id) : a.person_id;
       return { ...a, person_id: pid, owner: a.owner === "equipo" ? "lead" : a.owner ?? "lead", scope: a.scope === "equipo" ? "equipo" : "individual",
-        priority: PRIORITIES.includes(a.priority) ? a.priority : "media", private: defaultPrivate(pid), keep: true, ia: true, orig: a.body };
+        // Cambio 45: invitados y transcript dudoso vienen sin marcar (unchecked); el líder decide
+        priority: PRIORITIES.includes(a.priority) ? a.priority : "media", private: defaultPrivate(pid), keep: !a.unchecked, defOff: !!a.unchecked, ia: true, orig: a.body };
     }));
   const [alerts, setAlerts] = useState(() => ((v2 ? an.alerts : an?.risks) ?? []).map((x) => ({ body: x, orig: x, keep: true })));
   const [kudos, setKudos] = useState(() => (v2 ? an.kudos_suggestions ?? [] : []).map((k) => ({ ...k, person_id: valid(k.person_id), keep: false, orig: k.note })));
@@ -1360,20 +1361,31 @@ function ReviewIA({ id }) {
 
   const upA = (i, patch) => setSteps(steps.map((a, j) => (j === i ? { ...a, ...patch } : a)));
   const myPeople = (p) => p.id !== myPid && !idx.isLead(p.id);
+  // Cambio 45: persona de Team Coach de otro grupo (el líder no la ve). La tarea se guarda igual, asignada a ella,
+  // y no va a "To review". La base solo deja al líder escribir sobre su gente o sobre sí mismo, así que la tarea
+  // queda "sobre" el líder y "a cargo de" esa persona, que la ve en su espacio.
+  const otroGrupo = (a) => !isAdmin && !!a.person_id && a.person_id !== myPid && !canHandle(a.person_id);
+  const nombreDe = (a) => idx.person(a.person_id)?.full_name ?? a.person_name ?? "—";
   const ownerOptions = (a) => {
-    const l = idx.person(leadFor(a.person_id));
-    const pp = idx.person(a.person_id);
+    const l = idx.person(leadFor(otroGrupo(a) ? null : a.person_id));
+    const pp = a.person_id ? { id: a.person_id, full_name: nombreDe(a) } : null;
     return [["gus", "Gus"], ...(l ? [["lead", l.full_name]] : []), ...(pp && pp.id !== l?.id ? [["persona", pp.full_name]] : [])];
   };
-  const escalated = steps.filter((a) => a.keep && a.person_id && !canHandle(a.person_id));
+  const escalated = steps.filter((a) => a.keep && a.person_id && !canHandle(a.person_id) && !otroGrupo(a));
   const visibleKudos = kudos.map((k, i) => ({ k, i })).filter(({ k }) => k.person_id && canHandle(k.person_id));
   const nKept = steps.filter((a) => a.keep && a.body.trim()).length;
 
   const apply = async () => {
     setBusy(true);
     try {
-      const act = [], toGus = [], fb = [];
+      const act = [], toGus = [], fb = [], nombres = {};
       for (const a of steps.filter((a) => a.keep && a.body.trim())) {
+        if (otroGrupo(a)) {
+          const owner = a.owner === "persona" ? a.person_id : a.owner === "lead" ? myPid : null;
+          act.push({ person_id: myPid, owner_id: owner, meeting_id: m.id, body: a.body.trim(), due_date: a.due_date || null, priority: a.priority, scope: a.scope, link: a.link || null, private: false });
+          if (owner === a.person_id) nombres[a.person_id] = nombreDe(a);
+          continue;
+        }
         const pid = a.person_id ?? (isAdmin ? null : myPid);
         const owner = a.owner === "lead" ? leadFor(pid) : a.owner === "persona" ? pid : null;
         const row = { person_id: pid, owner_id: owner, meeting_id: m.id, body: a.body.trim(), due_date: a.due_date || null, priority: a.priority, scope: a.scope, link: a.link || null };
@@ -1383,6 +1395,7 @@ function ReviewIA({ id }) {
       // Lo que la IA sugirió y lo que el líder agregó a mano
       for (const a of steps) {
         if (!a.ia && !(a.keep && a.body.trim())) continue;
+        if (a.defOff && !a.keep) continue;   // venía sin marcar y quedó así: no es un rechazo
         const edited = a.ia && a.keep && a.body.trim() !== a.orig;
         fb.push({ meeting_id: m.id, item_type: "tarea", origin: a.ia ? "ia" : "lider", accepted: a.keep && !!a.body.trim(), edited,
           body: a.keep && a.body.trim() ? a.body.trim() : a.orig, original: edited ? a.orig : null, scope: a.scope, link: a.link || null, meeting_kind: m.kind });
@@ -1405,7 +1418,7 @@ function ReviewIA({ id }) {
         await api.insert("suggestion_updates", [{ suggestion_id: u.suggestion_id, outcome: u.outcome, comment: u.comment }]);
       }
       const keptAlerts = alerts.filter((x) => x.keep && x.body.trim()).map((x) => x.body.trim());
-      await api.update("meetings", m.id, { summary, status: "aplicado", analysis: { ...an, coaching, ...(v2 ? { alerts: keptAlerts } : { risks: keptAlerts }) } });
+      await api.update("meetings", m.id, { summary, status: "aplicado", analysis: { ...an, coaching, ...(v2 ? { alerts: keptAlerts } : { risks: keptAlerts }), ...(Object.keys(nombres).length ? { nombres } : {}) } });
       try { if (fb.length) await api.insert("ai_feedback", fb); } catch (_) { /* sin el SQL 30 no se aprende, pero se guarda igual */ }
       if (!isAdmin) {
         const author = idx.person(myPid)?.full_name ?? me?.email;
@@ -1423,23 +1436,27 @@ function ReviewIA({ id }) {
     <div class="split"><div class="split-main">
     <header class="page-head"><div><h1>${t("Revisa antes de guardar")}</h1>
       <p class="muted">${t("{k} con {n}, {d}. Desmarca lo que no sirva: la IA aprende de lo que marcas y desmarcas.", { k: t(MEETING_KIND[m.kind]), n: lead?.full_name ?? "—", d: fmtDate(m.meeting_date) })}</p></div></header>
+    ${an.transcript_warning && html`<p class="warn">${t("Nadie del grupo ni de la reunión aparece en la transcripción. Revisa que sea la correcta: las tareas vienen sin marcar.")}</p>`}
 
     <section class="block"><h2>${t("Resumen")}</h2><textarea rows="5" value=${summary} onInput=${(e) => setSummary(e.target.value)}></textarea>
       ${isAdmin && html`<p class="small muted">${t("El resumen lo ve la persona con quien fue la reunión. Quita lo que no deba ver.")}</p>`}</section>
 
     <section class="block"><h2>${t("Siguientes pasos")} <span class="small muted">${t("{n} de 5", { n: nKept })}</span></h2>
       <div class="rv-actions">
-        ${steps.map((a, i) => !isAdmin && a.person_id && !canHandle(a.person_id) ? null : html`<div class=${"rva-row v2" + (isAdmin ? " adm" : "") + (!a.keep ? " off" : "")} key=${i}>
+        ${steps.map((a, i) => html`<div class=${"rva-row v2" + (isAdmin ? " adm" : "") + (!a.keep ? " off" : "")} key=${i}>
           <input type="checkbox" checked=${a.keep} onChange=${(e) => upA(i, { keep: e.target.checked })} aria-label=${t("Incluir")} />
           <span class="rva-task">
             <input value=${a.body} onInput=${(e) => upA(i, { body: e.target.value })} aria-label=${t("Tarea")} />
+            ${a.guest_name && html`<span class="small gold-t">${t("Fuera de Team Coach: queda a cargo del líder. Márcala si la quieres guardar.")}</span>`}
             ${(a.link || a.evidence) && html`<span class="small muted">${a.link && html`<span class="cat link-tag">${a.link}</span> `}${a.evidence && html`“${a.evidence}”`}</span>`}
           </span>
           <div class="rva-ctrls">
           <label>${t("Alcance")}<select value=${a.scope} onChange=${(e) => upA(i, { scope: e.target.value, ...(e.target.value === "equipo" ? { person_id: null, owner: "lead" } : {}) })}>
             <option value="equipo">${t("Equipo")}</option><option value="individual">${t("Individual")}</option>
           </select></label>
-          <label>${t("Sobre quién")}<${PersonSelect} value=${a.person_id} onChange=${(v) => upA(i, { person_id: v, scope: v ? "individual" : a.scope, private: defaultPrivate(v) })} allowEmpty=${t("General")} only=${isAdmin ? undefined : myPeople} /></label>
+          ${otroGrupo(a)
+            ? html`<label>${t("Sobre quién")}<span class="rva-fixed">${nombreDe(a)} <span class="cat">${t("otro grupo")}</span></span></label>`
+            : html`<label>${t("Sobre quién")}<${PersonSelect} value=${a.person_id} onChange=${(v) => upA(i, { person_id: v, scope: v ? "individual" : a.scope, private: defaultPrivate(v) })} allowEmpty=${t("General")} only=${isAdmin ? undefined : myPeople} /></label>`}
           <label>${t("A cargo de")}<select value=${a.owner} onChange=${(e) => upA(i, { owner: e.target.value })}>
             ${ownerOptions(a).map(([v, n]) => html`<option value=${v}>${n}</option>`)}
           </select></label>

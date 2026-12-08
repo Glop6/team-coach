@@ -1,5 +1,10 @@
 // Traducciones al inglés (Cambio 6). La clave es el texto en español.
 export const EN = {
+  // Cambio 45
+  "otro grupo": "other group",
+  "Fuera de Team Coach: queda a cargo del líder. Márcala si la quieres guardar.": "Not in Team Coach: assigned to the leader. Check it if you want to keep it.",
+  "Nadie del grupo ni de la reunión aparece en la transcripción. Revisa que sea la correcta: las tareas vienen sin marcar.": "No one from this group or 1:1 appears in the transcript. Check that it's the right one: tasks come unchecked.",
+  "Otra persona": "Someone else",
   // Cambio 44
   "Vinculada a": "Linked to",
   "Sugerencias de la IA aceptadas": "AI suggestions accepted",
