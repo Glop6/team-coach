@@ -4,6 +4,7 @@
 //    analyze        (admin o el lead que subió la reunión) → analiza la transcripción
 //                   Cambio 44: modos 1:1 / grupal, máximo 5 tareas, aprende del líder (ai_feedback)
 //                   y respeta los topes de gasto de perf.app_settings.ai_limits (registra en perf.ai_usage)
+//                   Cambio 44b: prep, recommend y translate usan los mismos topes (claudeConTope)
 //    prep           (admin / lead) → prepara la próxima reunión con alguien
 //    ideas          (admin)  → nuevas ideas / métodos para una persona
 //    idea_solutions (todos)  → soluciones para un problema/idea del banco
@@ -225,6 +226,23 @@ async function topeIA(admin: DB, who: Who, peor: number): Promise<string | null>
     if (!pasa(g.mes_persona, lim.mes_persona_usd)) throw new Error("Llegaste a tu tope mensual de gasto de IA.");
   }
   return personId;
+}
+
+// Cambio 44b: llamada a la IA con los topes de gasto (antes) y el registro en perf.ai_usage (después, aunque falle el formato).
+// La usan analyze, prep, recommend y translate.
+async function claudeConTope(admin: DB, who: Who, feature: string, system: string, user: string, tool: Record<string, unknown>, maxTokens: number, model = MODEL, meta: { usage?: any } = {}) {
+  const peor = costo(model, Math.ceil((system.length + user.length + JSON.stringify(tool).length) / 3), maxTokens);
+  const perfPid = await topeIA(admin, who, peor);
+  try {
+    return await callClaude(system, user, tool, maxTokens, model, meta);
+  } finally {
+    if (meta.usage) {
+      const entrada = meta.usage.input_tokens ?? 0, salida = meta.usage.output_tokens ?? 0;
+      await (admin as any).schema("perf").from("ai_usage").insert({
+        person_id: perfPid, feature, model, input_tokens: entrada, output_tokens: salida, cost_usd: costo(model, entrada, salida),
+      }).then(() => {}, () => {});
+    }
+  }
 }
 
 // KPIs del rol (perf): casos, horas y QA del mes pasado y del actual. Se lee con los permisos de quien pide.
@@ -458,14 +476,9 @@ Analiza y registra. Identifica a cada persona con el roster (los apodos cuentan)
 
   const MAX_OUT = 4000;
   const sistema = COACH_STYLE;
-  const perfPid = await topeIA(admin, who, costo(MODEL, Math.ceil((sistema.length + user.length + JSON.stringify(tool).length) / 3), MAX_OUT));
   const meta: { usage?: any } = {};
-  const raw: any = await callClaude(sistema, user, tool, MAX_OUT, MODEL, meta);
+  const raw: any = await claudeConTope(admin, who, "meeting_analyze", sistema, user, tool, MAX_OUT, MODEL, meta);
   const entrada = meta.usage?.input_tokens ?? 0, salida = meta.usage?.output_tokens ?? 0;
-  await (admin as any).schema("perf").from("ai_usage").insert({
-    person_id: perfPid, feature: "meeting_analyze", model: MODEL,
-    input_tokens: entrada, output_tokens: salida, cost_usd: costo(MODEL, entrada, salida),
-  }).then(() => {}, () => {});
 
   // El servidor también aplica los máximos, aunque el modelo no los respete
   const enRoster = (id: unknown) => (typeof id === "string" && r.people.some((p: any) => p.id === id) ? id : null);
@@ -618,7 +631,7 @@ ${SOBRIO}
 - Equilibra lo positivo y lo que hay que mejorar: si hay kudos, inclúyelos en el resumen y abre la reunión reconociéndolos con un ejemplo concreto.
 - Las incidencias se tratan como oportunidades de mejora con una acción clara, nunca como castigo.
 Máximo 3 puntos sugeridos.`;
-  return { prep: await callClaude(COACH_STYLE, user, tool, 3000) };
+  return { prep: await claudeConTope(admin, who, "coach_prep", COACH_STYLE, user, tool, 3000) };
 }
 
 // ---------------------------------------------------------------------
@@ -688,7 +701,7 @@ TRANSCRIPCIÓN / NOTAS:
 """
 ${String(m.transcript ?? "").slice(0, 80000)}
 """`;
-  const out = await callClaude(COACH_STYLE, user, tool, 3000);
+  const out = await claudeConTope(admin, who, "coach_recommend", COACH_STYLE, user, tool, 3000);
   const analysis = { ...(m.analysis ?? {}), coaching: out.coaching ?? [] };
   const { error } = await db.from("meetings").update({ analysis }).eq("id", m.id);
   if (error) throw new Error(error.message);
@@ -786,7 +799,7 @@ async function sha256(s: string) {
   const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
   return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
-async function traducir(admin: any, textos: string[]) {
+async function traducir(admin: any, who: Who, textos: string[]) {
   const lista = [...new Set(textos.filter((x) => typeof x === "string").map((x) => x.slice(0, 3000)).filter((x) => x.trim()))].slice(0, 60);
   if (!lista.length) return {};
   const hashes = await Promise.all(lista.map((x) => sha256("en|" + x)));
@@ -807,7 +820,8 @@ async function traducir(admin: any, textos: string[]) {
 
 ITEMS (JSON):
 ${JSON.stringify(faltan.map((o) => o.x))}`;
-    const r: any = await callClaude("You are a precise translator from Spanish to English.", user, tool, 4000, Deno.env.get("TRANSLATE_MODEL") ?? "claude-haiku-5-5");
+    // Cambio 44b: solo lo que no está en caché llama a la IA, con los mismos topes de gasto
+    const r: any = await claudeConTope(admin, who, "coach_translate", "You are a precise translator from Spanish to English.", user, tool, 4000, Deno.env.get("TRANSLATE_MODEL") ?? "claude-haiku-5-5");
     const out: string[] = Array.isArray(r?.items) ? r.items : [];
     const filas = faltan.map((o, i) => ({ hash: o.h, lang: "en", source: o.x, result: typeof out[i] === "string" && out[i].trim() ? out[i] : o.x }));
     for (const f of filas) porHash.set(f.hash, f.result);
@@ -905,13 +919,13 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const action = body.action as string;
     const admin0 = createClient(SUPABASE_URL, SERVICE_KEY);
+    const who: Who = { userId: user.id, myPid: me?.person_id ?? null, isAdmin };
     // Traducir lo que ya se ve en pantalla: disponible para todos (también las personas del equipo)
-    if (action === "translate") return json({ results: await traducir(admin0, Array.isArray(body.texts) ? body.texts : []) });
+    if (action === "translate") return json({ results: await traducir(admin0, who, Array.isArray(body.texts) ? body.texts : []) });
     if (me?.role === "member") return json({ error: "Esta función es solo para líderes." }, 403);
 
     const admin = createClient(SUPABASE_URL, SERVICE_KEY);
 
-    const who: Who = { userId: user.id, myPid: me?.person_id ?? null, isAdmin };
     if (action === "prep") {
       const r = await prep(db, admin, body.person_id, who, body.lang);
       return json({ ...r, generation: await guardarIA(admin, who, body.person_id, "prep", r.prep, body.lang) });
