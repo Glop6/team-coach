@@ -16,6 +16,7 @@
 //                              con cambio obligatorio al entrar
 //    set_access     (admin)  → desactiva o reactiva el login de alguien (por ejemplo, cuando sale de la empresa)
 //    translate      (todos)  → traduce al inglés textos que el usuario ya ve (con caché; no cambia el original)
+//  Cambio 42: cualquier acción exige un perfil; una "Persona" sin ficha del equipo no puede usar ninguna.
 //  Las personas del equipo (rol "member") no pueden usar ninguna acción de esta función.
 //  Secretos (Edge Functions → Secrets):
 //    ANTHROPIC_API_KEY   (obligatorio)
@@ -898,6 +899,9 @@ Deno.serve(async (req) => {
     const { data: me } = await db.from("profiles").select("*").eq("id", user.id).single();
     const isAdmin = me?.role === "admin";
     if (me?.disabled) return json({ error: "Tu acceso está desactivado." }, 403);
+    // Cambio 42: solo cuentas creadas por el admin. Una cuenta sin perfil, o una "Persona" sin ficha del equipo
+    // (por ejemplo, alguien que se registró solo), no puede usar ninguna acción, tampoco la traducción con IA.
+    if (!me || (me.role === "member" && !me.person_id)) return json({ error: "Tu cuenta no está vinculada a una persona del equipo." }, 403);
     const body = await req.json().catch(() => ({}));
     const action = body.action as string;
     const admin0 = createClient(SUPABASE_URL, SERVICE_KEY);
