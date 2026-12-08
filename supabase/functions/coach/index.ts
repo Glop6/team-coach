@@ -5,6 +5,7 @@
 //                   Cambio 44: modos 1:1 / grupal, máximo 5 tareas, aprende del líder (ai_feedback)
 //                   y respeta los topes de gasto de perf.app_settings.ai_limits (registra en perf.ai_usage)
 //                   Cambio 44b: prep, recommend y translate usan los mismos topes (claudeConTope)
+//                   Cambio 45: regla de nombres (otros grupos e invitados) y aviso de transcript equivocado
 //    prep           (admin / lead) → prepara la próxima reunión con alguien
 //    ideas          (admin)  → nuevas ideas / métodos para una persona
 //    idea_solutions (todos)  → soluciones para un problema/idea del banco
@@ -334,10 +335,32 @@ NO es tarea (no la pongas en next_steps; si quieres, anótala en omitted):
 - Un pendiente que ya está abierto en el CONTEXTO, salvo que cambie la fecha o el alcance.
 Máximo 5 tareas: si hay más candidatas, quédate con las de mayor impacto. Cada tarea: empieza con un verbo, es una sola acción, tiene responsable, fecha (la que se mencionó o se deduce sin duda; si no, null), prioridad y alcance (equipo o individual).`;
 
+// Cambio 45: regla de nombres. Antes el modelo descartaba las tareas de quien no era del grupo de la reunión.
+// En una reunión real se suma gente de otros grupos, invitados o alguien del cliente, y lo acordado no se debe perder:
+//  · tareas de equipo: siempre;
+//  · persona del roster de otro grupo: la tarea se crea y se le asigna a ella;
+//  · persona que no está en el roster: tarea para el líder con el nombre en guest_name (el servidor la deja sin marcar).
+// El aviso de transcript equivocado lo calcula el servidor (transcriptoAjeno), no el modelo.
+const REGLA_NOMBRES = `QUIÉN HACE CADA TAREA (regla de nombres). Nunca descartes una tarea solo porque la persona no es del grupo de la reunión o no está en el roster:
+- Tareas de equipo (p. ej. "registren el tiempo en Smartsheet"): créalas siempre, aunque no reconozcas los nombres de quienes hablan.
+- Persona del ROSTER, aunque sea de otro grupo: crea la tarea con su person_id, person_name y owner "persona".
+- Persona que NO está en el roster (invitado, alguien del cliente, otra empresa): crea la tarea con person_id null, owner "lead" y su nombre en guest_name (p. ej. "Mark, client"). El líder decide si la guarda.
+- Las demás reglas no cambian: máximo 5 tareas, sin agradecimientos ni lo que se resolvió en la llamada.`;
+
 const MARCO_COACHING = `MARCO DE COACHING
 - KPIs del rol: casos, horas y QA (ver RENDIMIENTO).
 - Goals individuales (ver GOALS DE BAMBOO), de dos tipos: performance (brechas de conocimiento, inglés, herramientas) y desarrollo personal (comunicación, organización, etc.).
 - Si una tarea apoya un KPI o un goal de la lista, indícalo en link. No inventes goals; si no hay relación clara, link = null.`;
+
+// Cambio 45: true si ninguna de estas personas aparece en el texto (nombre, apellido o apodo de 3+ letras).
+// Sin personas para buscar (p. ej. reunión sin persona), no avisa.
+function transcriptoAjeno(texto: string, personas: any[]): boolean {
+  if (!personas.length) return false;
+  const norm = (x: string) => ` ${String(x ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ")} `;
+  const t = norm(texto);
+  return !personas.some((p) => [...String(p.full_name ?? "").split(/\s+/), p.nickname ?? ""]
+    .map((w) => norm(w).trim()).filter((w) => w.length >= 3).some((w) => t.includes(` ${w} `)));
+}
 
 async function analyze(db: DB, admin: DB, meetingId: string, who: Who) {
   const { userId, isAdmin } = who;
@@ -387,14 +410,16 @@ async function analyze(db: DB, admin: DB, meetingId: string, who: Who) {
             properties: {
               body: { type: "string", description: "Acción concreta, empieza con verbo, máximo 15 palabras" },
               scope: { type: "string", enum: ["equipo", "individual"], description: "equipo: se le pide a todo el equipo; individual: a una persona" },
-              person_id: { type: ["string", "null"], description: "Individual: id EXACTO del roster de quien la hace o sobre quien es. Equipo: null" },
+              person_id: { type: ["string", "null"], description: "Individual: id EXACTO del roster de quien la hace o sobre quien es (aunque sea de otro grupo). Equipo o persona fuera del roster: null" },
+              person_name: { type: ["string", "null"], description: "Nombre del roster de person_id; null si person_id es null" },
+              guest_name: { type: ["string", "null"], description: "Solo si quien hace la tarea NO está en el roster (invitado, cliente): su nombre y de dónde es, p. ej. 'Mark, client'. Si no, null" },
               owner: { type: "string", enum: ["equipo", "lead", "persona", "gus"], description: "Responsable. 'equipo': todo el equipo (solo con scope equipo). 'persona': la propia persona de person_id. 'lead': el líder que dirige la reunión. 'gus': solo si Gus se comprometió." },
               due_date: { type: ["string", "null"], description: "AAAA-MM-DD solo si se mencionó o se deduce sin duda (p. ej. 'el viernes'); si no, null" },
               priority: { type: "string", enum: ["alta", "media", "baja"], description: "alta: urgente o con impacto en cliente/calidad/personas; media: importante sin urgencia; baja: mejora o seguimiento suave" },
               link: { type: ["string", "null"], description: "KPI o goal al que apunta: 'KPI: Cases', 'KPI: Hours', 'KPI: QA', 'Goal (performance): <título>' o 'Goal (development): <título>'. null si no aplica." },
               evidence: { type: "string", description: "Paráfrasis breve (máx. 15 palabras) del momento en que se pidió o se comprometió" },
             },
-            required: ["body", "scope", "person_id", "owner", "due_date", "priority", "link", "evidence"],
+            required: ["body", "scope", "person_id", "person_name", "guest_name", "owner", "due_date", "priority", "link", "evidence"],
           },
         },
         alerts: { type: "array", maxItems: 3, items: str, description: "Solo riesgos reales (cliente, calidad, plazos, salud o permanencia de una persona). Máximo 3. Vacío si no hay." },
@@ -438,7 +463,7 @@ async function analyze(db: DB, admin: DB, meetingId: string, who: Who) {
   };
 
   const foco1 = modo === "1:1"
-    ? `MODO 1:1 con ${withP?.full_name ?? "—"}. Enfócate en esa persona: sus tareas, las del líder sobre ella y su desarrollo (KPIs y goals). Lo de otras personas entra solo si es un compromiso concreto.`
+    ? `MODO 1:1 con ${withP?.full_name ?? "—"}. Enfócate en esa persona: sus tareas, las del líder sobre ella y su desarrollo (KPIs y goals). Las tareas de otras personas (de otro grupo o invitados) también entran si son un pedido o compromiso concreto (ver regla de nombres).`
     : `MODO GRUPAL${withP ? ` (equipo de ${withP.full_name})` : ""}. Separa tareas de equipo (scope equipo, person_id null, owner equipo o lead) de tareas individuales (scope individual, con person_id). Usa KPIs y goals solo cuando una tarea apunta claramente a uno.`;
 
   const user = `REUNIÓN del ${m.meeting_date}. ${foco1}${uploader ? `\nLa dirigió el lead ${uploader.full_name}.` : "\nLa dirigió Gus."}
@@ -462,6 +487,8 @@ ${goals || "—"}
 
 ${REGLAS_TAREAS}
 
+${REGLA_NOMBRES}
+
 ${MARCO_COACHING}
 
 ALERTAS: solo riesgos reales; máximo 3; si no hay, vacío.
@@ -472,7 +499,7 @@ TRANSCRIPCIÓN / NOTAS (puede estar en español o inglés, con apodos y errores 
 ${m.transcript.slice(0, 120000)}
 """
 
-Analiza y registra. Identifica a cada persona con el roster (los apodos cuentan). Si una persona no está en el roster, deja person_id en null.`;
+Analiza y registra. Identifica a cada persona con el roster (los apodos cuentan), sea del grupo que sea. Si una persona no está en el roster, deja person_id en null y usa guest_name.`;
 
   const MAX_OUT = 4000;
   const sistema = COACH_STYLE;
@@ -480,12 +507,19 @@ Analiza y registra. Identifica a cada persona con el roster (los apodos cuentan)
   const raw: any = await claudeConTope(admin, who, "meeting_analyze", sistema, user, tool, MAX_OUT, MODEL, meta);
   const entrada = meta.usage?.input_tokens ?? 0, salida = meta.usage?.output_tokens ?? 0;
 
+  // Cambio 45: aviso de transcript equivocado, solo si no aparece NADIE del 1:1 o del grupo (sin contar a quien la dirige).
+  // Se busca el nombre, el apellido o el apodo en el texto, sin tildes ni mayúsculas. Con el aviso, todas las tareas van sin marcar.
+  const quienDirige = uploader?.id ?? null;
+  const focoIds = modo === "1:1" ? (withP ? [withP.id] : []) : ids.filter((id) => id !== quienDirige);
+  const transcript_warning = transcriptoAjeno(m.transcript, r.people.filter((p: any) => focoIds.includes(p.id)));
+
   // El servidor también aplica los máximos, aunque el modelo no los respete
   const enRoster = (id: unknown) => (typeof id === "string" && r.people.some((p: any) => p.id === id) ? id : null);
   const vistos = new Set<string>();
   const analysis = {
     version: 2,
     mode: modo,
+    transcript_warning,
     summary: String(raw.summary ?? "").trim(),
     next_steps: (Array.isArray(raw.next_steps) ? raw.next_steps : []).filter((a: any) => a?.body?.trim()).slice(0, 5).map((a: any) => {
       const scope = a.scope === "equipo" ? "equipo" : "individual";
@@ -493,8 +527,15 @@ Analiza y registra. Identifica a cada persona con el roster (los apodos cuentan)
       let owner = ["equipo", "lead", "persona", "gus"].includes(a.owner) ? a.owner : "lead";
       if (owner === "equipo" && scope !== "equipo") owner = person_id ? "persona" : "lead";
       if (owner === "persona" && !person_id) owner = "lead";
+      // Persona fuera de Team Coach: tarea del líder con el nombre entre paréntesis, sin marcar
+      const guest = !person_id && scope === "individual" && a.guest_name ? String(a.guest_name).trim() : "";
+      let body = String(a.body).trim();
+      if (guest) { owner = "lead"; if (!body.toLowerCase().includes(guest.toLowerCase())) body = `${body} (${guest})`; }
       return {
-        body: String(a.body).trim(), scope, person_id, owner,
+        body, scope, person_id, owner,
+        person_name: person_id ? r.people.find((p: any) => p.id === person_id)?.full_name ?? null : null,
+        guest_name: guest || null,
+        unchecked: !!guest || transcript_warning,
         due_date: /^\d{4}-\d{2}-\d{2}$/.test(a.due_date ?? "") ? a.due_date : null,
         priority: ["alta", "media", "baja"].includes(a.priority) ? a.priority : "media",
         link: a.link ? String(a.link).trim() : null,

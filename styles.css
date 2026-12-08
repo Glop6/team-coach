@@ -954,3 +954,5 @@ details.omitted ul { margin: 0.4rem 0 0; padding-left: 1.1rem; }
 .ai-rate-t th, .ai-rate-t td { text-align: left; padding: 0.2rem 1rem 0.2rem 0; }
 @media (max-width: 1100px) {
 }
+/* Cambio 45 */
+.rva-fixed { display: flex; align-items: center; min-height: 2.3rem; font-size: 0.88rem; color: var(--ink); }
