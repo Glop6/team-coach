@@ -543,7 +543,7 @@ export function ActionTable({ actions, empty, mine = false }) {
       return html`<div class=${"at-row s-" + slug(a.status ?? "pendiente") + (full ? "" : " ro")} role="row" key=${a.id}>
       <span class="at-task" role="cell">
         <input type="checkbox" checked=${a.status === "hecho"} disabled=${!st} onChange=${() => ops.toggle(a)} aria-label=${t("Marcar como hecho")} />
-        <span><${Tx} s=${a.body} />${a.private && html` <span class="cat">${t("privada")}</span>`}</span>
+        <span><${Tx} s=${a.body} />${a.private && html` <span class="cat">${t("privada")}</span>`}${a.scope === "equipo" && html` <span class="cat scope-tag">${t("Equipo")}</span>`}${a.link && html` <span class="cat link-tag" title=${t("Vinculada a")}>${a.link}</span>`}</span>
         <${ComentariosBtn} a=${a} open=${com === a.id} onToggle=${() => setCom(com === a.id ? null : a.id)} />
       </span>
       ${!mine && html`<span role="cell" data-label=${t("Sobre quién")}>${a.person_id ? html`<${PersonLink} id=${a.person_id} />` : html`<span class="muted">${t("General")}</span>`}</span>
@@ -1072,6 +1072,7 @@ function MeetingsView() {
   return html`<section class="page">
     <header class="page-head"><div><h1>${t("Reuniones")}</h1><p class="muted">${isAdmin ? t("Tus 1:1 y mensuales, con lo que salió de cada una.") : t("Tus reuniones con Gus y las que subiste tú.")}</p></div>
       <a class="btn primary" href="#/nueva">${t("Nueva reunión")}</a></header>
+    <${AceptacionIA} />
     ${ms.length === 0 && html`<${Empty}>${t("Aún no hay reuniones.")}<//>`}
     <ul class="meetings">
       ${ms.map((m) => {
@@ -1084,6 +1085,69 @@ function MeetingsView() {
         </a></li>`;
       })}
     </ul>
+  </section>`;
+}
+
+// Cambio 44: % de sugerencias de la IA (tareas y alertas) que los líderes aceptan al revisar.
+// Últimos 30 días contra los 30 anteriores, para ver si el criterio mejora. El admin lo ve también por líder.
+const tasaIA = (rows) => {
+  const r = rows.filter((x) => x.origin === "ia" && x.item_type !== "kudos");
+  return r.length ? { pct: Math.round((100 * r.filter((x) => x.accepted).length) / r.length), n: r.length } : null;
+};
+function AceptacionIA() {
+  const { data, isAdmin, session, idx } = useApp();
+  const fb = data.ai_feedback ?? [];
+  if (!fb.length) return null;
+  const hace = (d) => new Date(Date.now() - d * 86400000).toISOString();
+  const ult = (rows) => rows.filter((x) => x.created_at >= hace(30));
+  const ant = (rows) => rows.filter((x) => x.created_at < hace(30) && x.created_at >= hace(60));
+  const mias = isAdmin ? fb.filter((x) => x.leader_id === session.user.id) : fb;
+  const a = tasaIA(ult(mias)), b = tasaIA(ant(mias));
+  const lideres = isAdmin ? [...new Set(fb.map((x) => x.leader_id))].map((uid) => {
+    const prof = data.profiles.find((p) => p.id === uid);
+    const nombre = uid === session.user.id ? "Gus" : idx.person(prof?.person_id)?.full_name ?? prof?.email ?? "—";
+    const rows = fb.filter((x) => x.leader_id === uid);
+    return { uid, nombre, a: tasaIA(ult(rows)), b: tasaIA(ant(rows)) };
+  }).filter((x) => x.a || x.b) : [];
+  const txt = (x) => (x ? `${x.pct}%` : "—");
+  return html`<div class="ai-rate small">
+    <span>${t("Sugerencias de la IA aceptadas")}: <strong>${txt(a)}</strong>${a && html` <span class="muted">(${t("últimos 30 días, {n} sugerencias", { n: a.n })})</span>`}${b && html` · <span class="muted">${t("30 días anteriores")}: ${txt(b)}</span>`}</span>
+    ${isAdmin && lideres.length > 0 && html`<details open=${!a && !b}><summary>${t("Por líder")}</summary><table class="ai-rate-t"><thead><tr><th>${t("Líder")}</th><th>${t("Últimos 30 días")}</th><th>${t("30 días anteriores")}</th></tr></thead>
+      <tbody>${lideres.map((l) => html`<tr key=${l.uid}><td>${l.nombre}</td><td>${txt(l.a)}${l.a ? html` <span class="muted">(${l.a.n})</span>` : ""}</td><td>${txt(l.b)}</td></tr>`)}</tbody></table></details>`}
+  </div>`;
+}
+
+// Cambio 44: mensajes cortos para Slack, en inglés, solo con las tareas guardadas (las que el líder dejó marcadas).
+// Uno para el equipo (tareas de equipo) y uno por persona (sus tareas). Sin IA: se arman aquí.
+const fechaEN = (d) => new Date(d + "T12:00:00").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+function mensajesSlack(m, acts, idx, myPid) {
+  const linea = (a) => `• ${a.body}${a.due_date ? ` (by ${fechaEN(a.due_date)})` : ""}${a.priority === "alta" ? " [high priority]" : ""}`;
+  const que = m.kind === "1-1" ? "our 1:1" : "our team meeting";
+  const abiertas = acts.filter((a) => a.status !== "cancelado");
+  const deEquipo = abiertas.filter((a) => a.scope === "equipo" || (!a.scope && !a.person_id));
+  const out = [];
+  if (deEquipo.length) out.push({ key: "equipo", to: t("Equipo"), text: `Hi team! Next steps from ${que} on ${fechaEN(m.meeting_date)}:\n${deEquipo.map(linea).join("\n")}` });
+  const porPersona = new Map();
+  for (const a of abiertas.filter((a) => !deEquipo.includes(a))) {
+    const quien = a.owner_id;                       // a quien le toca hacerla
+    if (!quien || quien === myPid) continue;        // las de Gus o las mías no van en un mensaje
+    porPersona.set(quien, [...(porPersona.get(quien) ?? []), a]);
+  }
+  for (const [pid, xs] of porPersona) {
+    const p = idx.person(pid);
+    out.push({ key: pid, to: p?.full_name ?? "—", text: `Hi ${firstName(p?.full_name ?? "")}! Your next steps from ${que} on ${fechaEN(m.meeting_date)}:\n${xs.map(linea).join("\n")}` });
+  }
+  return out;
+}
+function SlackMensajes({ m, acts }) {
+  const { idx, me } = useApp();
+  const msgs = mensajesSlack(m, acts, idx, me?.person_id);
+  if (!msgs.length) return null;
+  return html`<section class="block"><h2>${t("Mensajes para Slack")}</h2>
+    <p class="small muted">${t("Solo con las tareas que guardaste. Cópialos y pégalos en Slack.")}</p>
+    <div class="slack-msgs">${msgs.map((x) => html`<div class="slack-msg" key=${x.key}>
+      <header><strong>${x.to}</strong><button class="small" onClick=${() => { navigator.clipboard?.writeText(x.text); toast(t("Copiado")); }}>${t("Copiar")}</button></header>
+      <pre>${x.text}</pre></div>`)}</div>
   </section>`;
 }
 
@@ -1103,6 +1167,8 @@ function MeetingView({ id }) {
   const showPanel = mine && !m.shared;
   const people = [...new Set([...ins.map((i) => i.person_id), ...(showPanel ? [] : sugg.map((s) => s.person_id))])];
   const coaching = an?.coaching ?? [];
+  // Cambio 44: Temas, Para la próxima y Por persona (automáticos) ya no se muestran; siguen guardados en la reunión.
+  const alerts = (an?.version === 2 ? an.alerts : an?.risks) ?? [];
   const decide = async (i, decision) => {
     setCBusy(true);
     try { await api.update("meetings", m.id, { analysis: { ...an, coaching: coaching.map((c, j) => (j === i ? { ...c, decision } : c)) } }); await reload(); }
@@ -1141,15 +1207,13 @@ function MeetingView({ id }) {
     </div>`}</header>
 
     ${m.summary && html`<p class="lede"><${Tx} s=${m.summary} /></p>`}
-    ${an && html`<div class="prep-grid">
-      ${an.topics?.length > 0 && html`<section><h3>${t("Temas")}</h3><ul>${an.topics.map((x) => html`<li><${Tx} s=${x} /></li>`)}</ul></section>`}
-      ${an.next_meeting_topics?.length > 0 && html`<section><h3>${t("Para la próxima")}</h3><ul>${an.next_meeting_topics.map((x) => html`<li><${Tx} s=${x} /></li>`)}</ul></section>`}
-      ${an.risks?.length > 0 && html`<section class="risk"><h3>${t("Alertas")}</h3><ul>${an.risks.map((x) => html`<li><${Tx} s=${x} /></li>`)}</ul></section>`}
-    </div>`}
-
     ${acts.length > 0 && html`<section class="block"><h2>${t("Siguientes pasos")}</h2><${ActionTable} actions=${acts} /></section>`}
 
-    ${people.length > 0 && html`<section class="block"><h2>${t("Por persona")}</h2>
+    ${alerts.length > 0 && html`<section class="block alerts-block"><h2>${t("Alertas")}</h2><ul>${alerts.map((x) => html`<li><${Tx} s=${x} /></li>`)}</ul></section>`}
+
+    ${mine && m.status === "aplicado" && html`<${SlackMensajes} m=${m} acts=${acts} />`}
+
+    ${an?.source === "manual" && people.length > 0 && html`<section class="block"><h2>${t("Por persona")}</h2>
       <div class="per-person">${people.map((pid) => html`<div class="pp" key=${pid}>
         <h3><${PersonLink} id=${pid} /></h3>
         ${ins.filter((i) => i.person_id === pid).map((i) => html`<${NoteItem} i=${i} showCat=${false} key=${i.id} />`)}
@@ -1222,8 +1286,11 @@ function MeetingForm({ personId, compact }) {
   return html`<div class="meeting-form">
     ${busy ? html`<${Busy} label=${busy} />` : html`<div class="stack">
       <div class="row">
-        <label class="grow">${t("Con quién")}<${PersonSelect} value=${f.person_id} onChange=${(v) => setF({ ...f, person_id: v })} allowEmpty=${t("Elige una persona")} /></label>
-        <label>${t("Tipo")}<select value=${f.kind} onChange=${set("kind")}>${Object.entries(MEETING_KIND).map(([k, v]) => html`<option value=${k}>${t(v)}</option>`)}</select></label>
+        <label class="grow">${f.kind === "1-1" ? t("Con quién") : t("Equipo de (líder)")}<${PersonSelect} value=${f.person_id} onChange=${(v) => setF({ ...f, person_id: v })} allowEmpty=${t("Elige una persona")} /></label>
+        <div class="mode-pick"><span class="lbl">${t("Modo")}</span><div class="seg" role="group" aria-label=${t("Modo")}>
+          <button type="button" class=${f.kind === "1-1" ? "on" : ""} aria-pressed=${f.kind === "1-1"} onClick=${() => setF({ ...f, kind: "1-1" })} title=${t("Enfocada en una persona: sus tareas, KPIs y goals")}>1:1</button>
+          <button type="button" class=${f.kind !== "1-1" ? "on" : ""} aria-pressed=${f.kind !== "1-1"} onClick=${() => setF({ ...f, kind: "grupal" })} title=${t("Tareas del equipo y tareas individuales")}>${t("Grupal")}</button>
+        </div></div>
         <label>${t("Fecha")}<input type="date" value=${f.meeting_date} onInput=${set("meeting_date")} /></label>
       </div>
       <label>${t("Título (opcional)")}<input value=${f.title} onInput=${set("title")} placeholder=${t("Ej.: Mensual de octubre")} /></label>
@@ -1250,9 +1317,188 @@ function MeetingForm({ personId, compact }) {
 }
 
 // ---------------------------------------------------------------------
-// Revisión del análisis (admin y lead) — Cambios 1, 2, 3 y 5
+// Cambio 44: revisión del análisis nuevo (Resumen, Next steps, Alertas, Kudos).
+// Lo ordenado sin IA sigue con la revisión de antes (ReviewManual). Un análisis de IA viejo
+// se muestra en este formato: sus tareas y alertas; "Por persona" ya no aparece.
+// Al aplicar se guarda qué marcó y desmarcó el líder (ai_feedback), para que la IA aprenda su criterio.
 // ---------------------------------------------------------------------
 function Review({ id }) {
+  const { idx } = useApp();
+  const m = idx.meeting(id);
+  if (m?.analysis && m.analysis.source !== "manual") return html`<${ReviewIA} id=${id} key=${id} />`;
+  return html`<${ReviewManual} id=${id} key=${id} />`;
+}
+
+const OMIT_LABEL = { "resuelto en la llamada": "Se resolvió en la llamada", "mención sin pedido": "Mención sin pedido de acción", "duda sin dueño": "Duda sin dueño", agradecimiento: "Agradecimiento", "fuera de foco": "Fuera de foco", "ya estaba pendiente": "Ya estaba pendiente" };
+
+function ReviewIA({ id }) {
+  const { data, idx, api, reload, isAdmin, me } = useApp();
+  const m = idx.meeting(id);
+  const an = m?.analysis;
+  const lead = idx.person(m?.person_id);
+  const myPid = me?.person_id;
+  const meetingLead = idx.isLead(m?.person_id) ? m.person_id : idx.leadOf(m?.person_id);
+  const leadFor = (pid) => (isAdmin ? (pid ? idx.leadOf(pid) ?? meetingLead : meetingLead) : myPid);
+  const defaultPrivate = (pid) => isAdmin && idx.isLead(pid) && pid !== m?.person_id;
+  const canHandle = (pid) => isAdmin || (!!pid && pid !== myPid && !!idx.person(pid) && !idx.isLead(pid));
+  const valid = (pid) => (idx.person(pid) ? pid : null);
+  const v2 = an?.version === 2;
+
+  const [summary, setSummary] = useState(an?.summary ?? "");
+  const [steps, setSteps] = useState(() => (v2 ? an.next_steps ?? [] : (an?.actions ?? []).map((a) => ({ ...a, scope: a.person_id ? "individual" : "equipo" })))
+    .map((a) => {
+      const pid = isAdmin ? valid(a.person_id) : a.person_id;
+      return { ...a, person_id: pid, owner: a.owner === "equipo" ? "lead" : a.owner ?? "lead", scope: a.scope === "equipo" ? "equipo" : "individual",
+        priority: PRIORITIES.includes(a.priority) ? a.priority : "media", private: defaultPrivate(pid), keep: true, ia: true, orig: a.body };
+    }));
+  const [alerts, setAlerts] = useState(() => ((v2 ? an.alerts : an?.risks) ?? []).map((x) => ({ body: x, orig: x, keep: true })));
+  const [kudos, setKudos] = useState(() => (v2 ? an.kudos_suggestions ?? [] : []).map((k) => ({ ...k, person_id: valid(k.person_id), keep: false, orig: k.note })));
+  const [updates, setUpdates] = useState(() => (an?.suggestion_updates ?? []).filter((u) => data.suggestions.some((s) => s.id === u.suggestion_id)).map((u) => ({ ...u, keep: true })));
+  const [coaching, setCoaching] = useState(() => (an?.coaching ?? []).map((c) => ({ ...c, decision: c.decision ?? null })));
+  const [busy, setBusy] = useState(false);
+  if (!m || !an) return html`<section class="page"><${Empty}>${t("Esta reunión no tiene análisis todavía.")}<//></section>`;
+
+  const upA = (i, patch) => setSteps(steps.map((a, j) => (j === i ? { ...a, ...patch } : a)));
+  const myPeople = (p) => p.id !== myPid && !idx.isLead(p.id);
+  const ownerOptions = (a) => {
+    const l = idx.person(leadFor(a.person_id));
+    const pp = idx.person(a.person_id);
+    return [["gus", "Gus"], ...(l ? [["lead", l.full_name]] : []), ...(pp && pp.id !== l?.id ? [["persona", pp.full_name]] : [])];
+  };
+  const escalated = steps.filter((a) => a.keep && a.person_id && !canHandle(a.person_id));
+  const visibleKudos = kudos.map((k, i) => ({ k, i })).filter(({ k }) => k.person_id && canHandle(k.person_id));
+  const nKept = steps.filter((a) => a.keep && a.body.trim()).length;
+
+  const apply = async () => {
+    setBusy(true);
+    try {
+      const act = [], toGus = [], fb = [];
+      for (const a of steps.filter((a) => a.keep && a.body.trim())) {
+        const pid = a.person_id ?? (isAdmin ? null : myPid);
+        const owner = a.owner === "lead" ? leadFor(pid) : a.owner === "persona" ? pid : null;
+        const row = { person_id: pid, owner_id: owner, meeting_id: m.id, body: a.body.trim(), due_date: a.due_date || null, priority: a.priority, scope: a.scope, link: a.link || null };
+        if (isAdmin || canHandle(pid) || !a.person_id) act.push({ ...row, private: isAdmin && a.private });
+        else toGus.push({ type: "action", person_name: idx.person(pid)?.full_name ?? "—", ...row });
+      }
+      // Lo que la IA sugirió y lo que el líder agregó a mano
+      for (const a of steps) {
+        if (!a.ia && !(a.keep && a.body.trim())) continue;
+        const edited = a.ia && a.keep && a.body.trim() !== a.orig;
+        fb.push({ meeting_id: m.id, item_type: "tarea", origin: a.ia ? "ia" : "lider", accepted: a.keep && !!a.body.trim(), edited,
+          body: a.keep && a.body.trim() ? a.body.trim() : a.orig, original: edited ? a.orig : null, scope: a.scope, link: a.link || null, meeting_kind: m.kind });
+      }
+      for (const x of alerts) fb.push({ meeting_id: m.id, item_type: "alerta", origin: "ia", accepted: x.keep && !!x.body.trim(), edited: x.keep && x.body.trim() !== x.orig, body: x.keep && x.body.trim() ? x.body.trim() : x.orig, original: x.keep && x.body.trim() !== x.orig ? x.orig : null, meeting_kind: m.kind });
+      const kud = visibleKudos.map(({ k }) => k);
+      for (const k of kud) fb.push({ meeting_id: m.id, item_type: "kudos", origin: "ia", accepted: k.keep, edited: k.keep && k.note !== k.orig, body: `${k.name}: ${k.keep ? k.note : k.orig}`, original: k.keep && k.note !== k.orig ? k.orig : null, meeting_kind: m.kind });
+
+      if (act.length) {
+        try { await api.insert("actions", act); }
+        catch (x) {   // sin el SQL 30 no existen scope y link: se guarda sin ellos
+          if (!/scope|link/.test(x.message)) throw x;
+          await api.insert("actions", act.map(({ scope, link, ...r }) => r));
+        }
+      }
+      const kOk = kud.filter((k) => k.keep && k.note.trim());
+      if (kOk.length) await api.insert("incidents", kOk.map((k) => ({ person_id: k.person_id, kind: "kudos", category: k.category, severity: "leve", occurred_on: m.meeting_date, note: k.note.trim() })));
+      for (const u of updates.filter((u) => u.keep)) {
+        await api.update("suggestions", u.suggestion_id, { outcome: u.outcome });
+        await api.insert("suggestion_updates", [{ suggestion_id: u.suggestion_id, outcome: u.outcome, comment: u.comment }]);
+      }
+      const keptAlerts = alerts.filter((x) => x.keep && x.body.trim()).map((x) => x.body.trim());
+      await api.update("meetings", m.id, { summary, status: "aplicado", analysis: { ...an, coaching, ...(v2 ? { alerts: keptAlerts } : { risks: keptAlerts }) } });
+      try { if (fb.length) await api.insert("ai_feedback", fb); } catch (_) { /* sin el SQL 30 no se aprende, pero se guarda igual */ }
+      if (!isAdmin) {
+        const author = idx.person(myPid)?.full_name ?? me?.email;
+        const [rv] = await api.insert("reviews", [{ meeting_id: m.id, author_name: author, items: toGus, status: toGus.length ? "pendiente" : "revisado" }]);
+        try { await api.fn("notify", { review_id: rv.id }); } catch (_) { /* el aviso es opcional */ }
+      }
+      await reload();
+      toast(t("Guardado: {a} pendientes, {k} kudos", { a: act.length, k: kOk.length }) + (toGus.length ? ` · ${t("{n} puntos enviados a Gus", { n: toGus.length })}` : ""));
+      go("#/reunion/" + m.id);
+    } catch (x) { toast(x.message, "bad"); setBusy(false); }
+  };
+
+  return html`<section class="page review with-panel">
+    <a href=${"#/reunion/" + m.id} class="back">${t("Reunión")}</a>
+    <div class="split"><div class="split-main">
+    <header class="page-head"><div><h1>${t("Revisa antes de guardar")}</h1>
+      <p class="muted">${t("{k} con {n}, {d}. Desmarca lo que no sirva: la IA aprende de lo que marcas y desmarcas.", { k: t(MEETING_KIND[m.kind]), n: lead?.full_name ?? "—", d: fmtDate(m.meeting_date) })}</p></div></header>
+
+    <section class="block"><h2>${t("Resumen")}</h2><textarea rows="5" value=${summary} onInput=${(e) => setSummary(e.target.value)}></textarea>
+      ${isAdmin && html`<p class="small muted">${t("El resumen lo ve la persona con quien fue la reunión. Quita lo que no deba ver.")}</p>`}</section>
+
+    <section class="block"><h2>${t("Siguientes pasos")} <span class="small muted">${t("{n} de 5", { n: nKept })}</span></h2>
+      <div class="rv-actions">
+        ${steps.map((a, i) => !isAdmin && a.person_id && !canHandle(a.person_id) ? null : html`<div class=${"rva-row v2" + (isAdmin ? " adm" : "") + (!a.keep ? " off" : "")} key=${i}>
+          <input type="checkbox" checked=${a.keep} onChange=${(e) => upA(i, { keep: e.target.checked })} aria-label=${t("Incluir")} />
+          <span class="rva-task">
+            <input value=${a.body} onInput=${(e) => upA(i, { body: e.target.value })} aria-label=${t("Tarea")} />
+            ${(a.link || a.evidence) && html`<span class="small muted">${a.link && html`<span class="cat link-tag">${a.link}</span> `}${a.evidence && html`“${a.evidence}”`}</span>`}
+          </span>
+          <div class="rva-ctrls">
+          <label>${t("Alcance")}<select value=${a.scope} onChange=${(e) => upA(i, { scope: e.target.value, ...(e.target.value === "equipo" ? { person_id: null, owner: "lead" } : {}) })}>
+            <option value="equipo">${t("Equipo")}</option><option value="individual">${t("Individual")}</option>
+          </select></label>
+          <label>${t("Sobre quién")}<${PersonSelect} value=${a.person_id} onChange=${(v) => upA(i, { person_id: v, scope: v ? "individual" : a.scope, private: defaultPrivate(v) })} allowEmpty=${t("General")} only=${isAdmin ? undefined : myPeople} /></label>
+          <label>${t("A cargo de")}<select value=${a.owner} onChange=${(e) => upA(i, { owner: e.target.value })}>
+            ${ownerOptions(a).map(([v, n]) => html`<option value=${v}>${n}</option>`)}
+          </select></label>
+          <label>${t("Fecha límite")}<input type="date" value=${a.due_date ?? ""} onInput=${(e) => upA(i, { due_date: e.target.value })} /></label>
+          <label>${t("Prioridad")}<select class=${"prio-sel pr-" + light(a)} value=${a.priority} onChange=${(e) => upA(i, { priority: e.target.value })}>
+            ${PRIORITIES.map((x) => html`<option value=${x}>${t(x)}</option>`)}
+          </select></label>
+          ${isAdmin && html`<label class="check small"><input type="checkbox" checked=${a.private} onChange=${(e) => upA(i, { private: e.target.checked })} /> ${t("privada")}</label>`}
+          </div>
+        </div>`)}
+      </div>
+      <button class="link" onClick=${() => setSteps([...steps, { body: "", scope: "individual", person_id: null, owner: isAdmin ? "gus" : "lead", due_date: null, priority: "media", private: false, keep: true, ia: false }])}>${t("Agregar paso")}</button>
+      ${!isAdmin && escalated.length > 0 && html`<p class="small muted">${t("{n} paso(s) sobre ti u otros líderes se envían a Gus.", { n: escalated.length })}</p>`}
+      ${(an.omitted ?? []).length > 0 && html`<details class="omitted"><summary class="small muted">${t("La IA descartó {n} punto(s)", { n: an.omitted.length })}</summary>
+        <ul>${an.omitted.map((o, k) => html`<li key=${k} class="small"><span>${o.text}</span> <span class="muted">· ${t(OMIT_LABEL[o.reason] ?? o.reason)}</span>
+          <button class="link small" onClick=${() => setSteps([...steps, { body: o.text, scope: "equipo", person_id: null, owner: "lead", due_date: null, priority: "media", private: false, keep: true, ia: false }])}>${t("Agregar como tarea")}</button></li>`)}</ul></details>`}
+    </section>
+
+    ${alerts.length > 0 && html`<section class="block"><h2>${t("Alertas")}</h2>
+      ${alerts.map((x, i) => html`<div class=${"rv-item" + (!x.keep ? " off" : "")} key=${i}>
+        <input type="checkbox" checked=${x.keep} onChange=${(e) => setAlerts(alerts.map((y, j) => (j === i ? { ...y, keep: e.target.checked } : y)))} aria-label=${t("Incluir")} />
+        <textarea rows="2" value=${x.body} onInput=${(e) => setAlerts(alerts.map((y, j) => (j === i ? { ...y, body: e.target.value } : y)))}></textarea>
+      </div>`)}
+    </section>`}
+
+    ${visibleKudos.length > 0 && html`<section class="block"><h2>${t("Kudos")} <span class="small muted">${t("opcional")}</span></h2>
+      <p class="small muted">${t("Sugerencias de la IA, sin marcar. Marca las que quieras dar: la persona las ve en su espacio.")}</p>
+      ${visibleKudos.map(({ k, i }) => html`<div class=${"rv-item" + (!k.keep ? " off" : "")} key=${i}>
+        <input type="checkbox" checked=${k.keep} onChange=${(e) => setKudos(kudos.map((y, j) => (j === i ? { ...y, keep: e.target.checked } : y)))} aria-label=${t("Dar kudos")} />
+        <strong class="small">${idx.person(k.person_id)?.full_name ?? k.name}</strong> <span class="cat">${t(k.category)}</span>
+        <textarea rows="2" value=${k.note} onInput=${(e) => setKudos(kudos.map((y, j) => (j === i ? { ...y, note: e.target.value } : y)))}></textarea>
+      </div>`)}
+    </section>`}
+
+    ${updates.length > 0 && html`<section class="block"><h2>${t("Resultados reportados")}</h2>
+      ${updates.map((u, i) => {
+        const s = data.suggestions.find((x) => x.id === u.suggestion_id);
+        return html`<label class="check rv-up" key=${i}><input type="checkbox" checked=${u.keep} onChange=${(e) => setUpdates(updates.map((x, j) => (j === i ? { ...x, keep: e.target.checked } : x)))} />
+          <span><strong>${s?.title}</strong> (${idx.person(s?.person_id)?.full_name}): <b>${t(u.outcome)}</b>. ${u.comment}</span></label>`;
+      })}
+    </section>`}
+
+    <div class="sticky-bar"><span class="muted small">${isAdmin ? t("Se guardan solo los puntos marcados.") : t("Se guardan solo los puntos marcados y Gus recibe un aviso.")}</span><button class="primary" disabled=${busy} onClick=${apply}>${busy ? t("Aplicando…") : t("Guardar")}</button></div>
+    </div>
+    <aside class="coach-panel" aria-label=${t("Recomendaciones de liderazgo")}>
+      <h2>${t("Recomendaciones de liderazgo")}</h2>
+      ${coaching.length
+        ? html`<p class="small muted">${t("Para quien dirige la reunión: cómo acompañar a cada persona. Marca las que te sirven.")}</p>
+            ${coaching.map((c, i) => html`<${CoachCard} c=${c} onDecide=${(d) => setCoaching(coaching.map((x, j) => (j === i ? { ...x, decision: d } : x)))} key=${i} />`)}`
+        : html`<p class="small muted">${t("Esta reunión todavía no tiene recomendaciones de liderazgo.")}</p>`}
+    </aside>
+    </div>
+  </section>`;
+}
+
+// ---------------------------------------------------------------------
+// Revisión de lo ordenado sin IA (admin y lead) — Cambios 1, 2, 3 y 5
+// ---------------------------------------------------------------------
+function ReviewManual({ id }) {
   const { data, idx, api, reload, isAdmin, me } = useApp();
   const m = idx.meeting(id);
   const an = m?.analysis;

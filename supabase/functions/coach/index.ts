@@ -2,6 +2,9 @@
 //  TEAM COACH · Edge Function "coach"
 //  Acciones:
 //    analyze        (admin o el lead que subió la reunión) → analiza la transcripción
+//                   Cambio 44: modos 1:1 / grupal, máximo 5 tareas, aprende del líder (ai_feedback)
+//                   y respeta los topes de gasto de perf.app_settings.ai_limits (registra en perf.ai_usage)
+//                   Cambio 44b: prep, recommend y translate usan los mismos topes (claudeConTope)
 //    prep           (admin / lead) → prepara la próxima reunión con alguien
 //    ideas          (admin)  → nuevas ideas / métodos para una persona
 //    idea_solutions (todos)  → soluciones para un problema/idea del banco
@@ -14,6 +17,7 @@
 //                              con cambio obligatorio al entrar
 //    set_access     (admin)  → desactiva o reactiva el login de alguien (por ejemplo, cuando sale de la empresa)
 //    translate      (todos)  → traduce al inglés textos que el usuario ya ve (con caché; no cambia el original)
+//  Cambio 42: cualquier acción exige un perfil; una "Persona" sin ficha del equipo no puede usar ninguna.
 //  Las personas del equipo (rol "member") no pueden usar ninguna acción de esta función.
 //  Secretos (Edge Functions → Secrets):
 //    ANTHROPIC_API_KEY   (obligatorio)
@@ -57,7 +61,8 @@ const langRule = (_lang?: string) =>
   "OUTPUT LANGUAGE: English, always — even when the notes, comments or transcript are in Spanish. Translate names of topics and actions into natural English. Keep enum values (kind, owner, priority, outcome, status, category) exactly as defined in the schema; never translate them.";
 
 // ---------------------------------------------------------------------
-async function callClaude(system: string, user: string, tool: Record<string, unknown>, maxTokens = 8000, model = MODEL) {
+// meta (opcional, Cambio 44): recibe el uso de tokens de la llamada, para registrar el gasto.
+async function callClaude(system: string, user: string, tool: Record<string, unknown>, maxTokens = 8000, model = MODEL, meta?: { usage?: any }) {
   const key = Deno.env.get("ANTHROPIC_API_KEY");
   if (!key) throw new Error("Falta el secreto ANTHROPIC_API_KEY en Supabase (Edge Functions → Secrets).");
   const r = await fetch("https://api.anthropic.com/v1/messages", {
@@ -74,6 +79,7 @@ async function callClaude(system: string, user: string, tool: Record<string, unk
   });
   const data = await r.json();
   if (!r.ok) throw new Error(`Claude API ${r.status}: ${data?.error?.message ?? JSON.stringify(data)}`);
+  if (meta) meta.usage = data.usage;
   const block = (data.content ?? []).find((c: { type: string }) => c.type === "tool_use");
   if (block) return block.input;
   // Respaldo: si respondió en texto, intentar leer el JSON
@@ -179,12 +185,167 @@ async function prevMeetings(admin: DB, personId: string, who: Who, excludeId?: s
 }
 
 // ---------------------------------------------------------------------
+// Cambio 44: análisis de reuniones con criterio.
+//  · Dos modos: 1:1 (kind "1-1") y grupal (el resto).
+//  · Marco de coaching: KPIs del rol (casos, horas, QA de perf) y goals de Bamboo.
+//  · Reglas de extracción estrictas; como mucho 5 tareas, 3 alertas y 1 kudos por persona
+//    (el servidor también lo corta).
+//  · Aprende del líder: ejemplos recientes de lo que aceptó y rechazó (tabla ai_feedback).
+//  · Respeta los topes de gasto de IA de perf.app_settings.ai_limits, como ai-proxy.
+// ---------------------------------------------------------------------
+const KUDOS_CATS = ["Cliente feliz", "Trabajo en equipo", "Calidad", "Iniciativa", "Ayudó a otros", "Logro", "Otro"];
+const OMIT_REASONS = ["resuelto en la llamada", "mención sin pedido", "duda sin dueño", "agradecimiento", "fuera de foco", "ya estaba pendiente"];
+// Dólares por millón de tokens (entrada, salida). Modelo desconocido → precio alto, para no pasarse del tope.
+const PRICES: Record<string, { input: number; output: number }> = {
+  "claude-sonnet-5-5": { input: 2, output: 10 },
+  "claude-haiku-5-5": { input: 0.1, output: 0.5 },
+  "claude-haiku-4-5": { input: 1, output: 5 },
+};
+const costo = (model: string, entrada: number, salida: number) => {
+  const p = PRICES[model] ?? { input: 5, output: 25 };
+  return (entrada * p.input + salida * p.output) / 1e6;
+};
+const LIMITES_POR_DEFECTO = { dia_total_usd: 1, mes_total_usd: 10, dia_persona_usd: 0.25, mes_persona_usd: 2, llamadas_dia_persona: 150 };
+
+// Revisa los topes antes de llamar (gastado + peor caso). Devuelve la ficha de perf de quien pide, para registrar el gasto.
+async function topeIA(admin: DB, who: Who, peor: number): Promise<string | null> {
+  const perf = (admin as any).schema("perf");
+  const filtro = who.myPid ? `tc_user_id.eq.${who.userId},tc_person_id.eq.${who.myPid}` : `tc_user_id.eq.${who.userId}`;
+  const { data: personas } = await perf.from("people").select("id").or(filtro).limit(1);
+  const personId: string | null = personas?.[0]?.id ?? null;
+  const { data: aj } = await perf.from("app_settings").select("value").eq("key", "ai_limits").maybeSingle();
+  const lim = { ...LIMITES_POR_DEFECTO, ...(aj?.value ?? {}) };
+  const { data: g, error } = await perf.rpc("ai_gasto", { p_person: personId }).single();
+  if (error || !g) throw new Error("No se pudo revisar el gasto de IA: " + (error?.message ?? "sin datos"));
+  const pasa = (gastado: unknown, tope: unknown) => Number(gastado) + peor <= Number(tope);
+  if (!pasa(g.hoy_total, lim.dia_total_usd)) throw new Error("Se llegó al tope diario de gasto de IA del equipo. Intenta mañana.");
+  if (!pasa(g.mes_total, lim.mes_total_usd)) throw new Error("Se llegó al tope mensual de gasto de IA del equipo.");
+  if (!who.isAdmin) {
+    if (Number(g.llamadas_hoy_persona) >= Number(lim.llamadas_dia_persona)) throw new Error("Llegaste al tope diario de usos de IA. Intenta mañana.");
+    if (!pasa(g.hoy_persona, lim.dia_persona_usd)) throw new Error("Llegaste a tu tope diario de gasto de IA. Intenta mañana.");
+    if (!pasa(g.mes_persona, lim.mes_persona_usd)) throw new Error("Llegaste a tu tope mensual de gasto de IA.");
+  }
+  return personId;
+}
+
+// Cambio 44b: llamada a la IA con los topes de gasto (antes) y el registro en perf.ai_usage (después, aunque falle el formato).
+// La usan analyze, prep, recommend y translate.
+async function claudeConTope(admin: DB, who: Who, feature: string, system: string, user: string, tool: Record<string, unknown>, maxTokens: number, model = MODEL, meta: { usage?: any } = {}) {
+  const peor = costo(model, Math.ceil((system.length + user.length + JSON.stringify(tool).length) / 3), maxTokens);
+  const perfPid = await topeIA(admin, who, peor);
+  try {
+    return await callClaude(system, user, tool, maxTokens, model, meta);
+  } finally {
+    if (meta.usage) {
+      const entrada = meta.usage.input_tokens ?? 0, salida = meta.usage.output_tokens ?? 0;
+      await (admin as any).schema("perf").from("ai_usage").insert({
+        person_id: perfPid, feature, model, input_tokens: entrada, output_tokens: salida, cost_usd: costo(model, entrada, salida),
+      }).then(() => {}, () => {});
+    }
+  }
+}
+
+// KPIs del rol (perf): casos, horas y QA del mes pasado y del actual. Se lee con los permisos de quien pide.
+async function kpiContext(db: DB, people: any[]): Promise<string> {
+  if (!people.length) return "";
+  try {
+    const pf = (db as any).schema("perf");
+    const d = new Date(Date.now() - 4 * 3600000);
+    const desde = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
+    const mesActual = d.toISOString().slice(0, 7);
+    const { data: pp } = await pf.from("people").select("id,tc_person_id").in("tc_person_id", people.map((p) => p.id));
+    const perfIds = (pp ?? []).map((x: any) => x.id);
+    if (!perfIds.length) return "";
+    const [{ data: cs }, { data: qa }] = await Promise.all([
+      pf.rpc("resumen_casos", { p_desde: desde }).in("person_id", perfIds),
+      pf.rpc("resumen_qa", { p_desde: desde }).in("person_id", perfIds),
+    ]);
+    const out: string[] = [];
+    for (const p of people) {
+      const pid = (pp ?? []).find((x: any) => x.tc_person_id === p.id)?.id;
+      if (!pid) continue;
+      const meses = [...new Set([...(cs ?? []), ...(qa ?? [])].filter((x: any) => x.person_id === pid).map((x: any) => x.mes))].sort();
+      const partes = meses.map((mes) => {
+        const c = (cs ?? []).filter((x: any) => x.person_id === pid && x.mes === mes);
+        const q = (qa ?? []).find((x: any) => x.person_id === pid && x.mes === mes);
+        const casos = c.reduce((a: number, x: any) => a + Number(x.casos), 0);
+        const horas = c.reduce((a: number, x: any) => a + Number(x.loe_min), 0) / 60;
+        const qaTxt = q && q.total ? `, QA ${q.total} revisiones / ${q.errores} errores (${((100 * q.errores) / q.total).toFixed(1)}%)` : "";
+        return `${mes}${mes === mesActual ? " (en curso)" : ""}: ${casos} casos, ${horas.toFixed(1)} h${qaTxt}`;
+      });
+      if (partes.length) out.push(`- ${p.full_name}: ${partes.join("; ")}`);
+    }
+    return out.join("\n");
+  } catch (_) { return ""; }
+}
+
+// Goals de Bamboo en curso. La IA decide si cada uno es de performance o de desarrollo personal.
+async function goalsContext(db: DB, people: any[]): Promise<string> {
+  const conB = people.filter((p) => p.bamboo_id);
+  if (!conB.length) return "";
+  try {
+    const { data } = await db.from("bamboo_goals").select("bamboo_id,title,pct,due,overdue")
+      .in("bamboo_id", conB.map((p) => p.bamboo_id)).eq("state", "en_progreso");
+    return (data ?? []).map((g: any) => {
+      const p = conB.find((x) => x.bamboo_id === g.bamboo_id);
+      return `- ${p?.full_name}: "${g.title}" (${Math.round(Number(g.pct))}%${g.overdue ? ", VENCIDO" : g.due ? `, vence ${g.due}` : ""})`;
+    }).join("\n");
+  } catch (_) { return ""; }
+}
+
+// Criterio de este líder: lo último que aceptó, editó, rechazó o agregó a mano.
+async function criterioLider(admin: DB, leaderId: string | null): Promise<string> {
+  if (!leaderId) return "";
+  const { data, error } = await admin.from("ai_feedback").select("item_type,origin,accepted,edited,body,original,scope")
+    .eq("leader_id", leaderId).order("created_at", { ascending: false }).limit(120);
+  if (error || !data?.length) return "";
+  const fmt = (x: any) => `- [${x.item_type}${x.scope ? `, ${x.scope}` : ""}] ${x.edited && x.original ? `"${x.original}" → lo dejó como "${x.body}"` : `"${x.body}"`}`;
+  const acc = data.filter((x: any) => x.origin === "ia" && x.accepted).slice(0, 8);
+  const rej = data.filter((x: any) => x.origin === "ia" && !x.accepted && x.item_type !== "kudos").slice(0, 8);
+  const add = data.filter((x: any) => x.origin === "lider").slice(0, 5);
+  const out: string[] = [];
+  if (acc.length) out.push("ACEPTÓ (este tipo de punto sí le sirve):", ...acc.map(fmt));
+  if (rej.length) out.push("RECHAZÓ (no propongas puntos parecidos):", ...rej.map(fmt));
+  if (add.length) out.push("AGREGÓ A MANO (la IA no los detectó; busca pedidos parecidos):", ...add.map(fmt));
+  return out.join("\n");
+}
+
+// Calendario de las próximas 2 semanas (hora de Bolivia), para que "el viernes" o "antes del miércoles" den la fecha correcta
+function calendario(): string {
+  const dias = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+  const base = new Date(Date.now() - 4 * 3600000);
+  const out: string[] = [];
+  for (let i = 0; i < 15; i++) {
+    const d = new Date(base.getTime() + i * 86400000);
+    out.push(`${dias[d.getUTCDay()]} ${d.toISOString().slice(0, 10)}${i === 0 ? " (hoy)" : ""}`);
+  }
+  return out.join(", ");
+}
+
+const REGLAS_TAREAS = `CÓMO DECIDIR QUÉ ES UNA TAREA (next_steps). Criterio estricto y objetivo. Ante la duda, NO la incluyas: menos es mejor.
+Es tarea SOLO si hay un pedido o un compromiso de acción concreto, con alguien que la hace:
+- Alguien se compromete a hacer algo ("I'll send it tomorrow", "lo reviso el viernes").
+- El líder le pide una acción concreta a una persona o al equipo. Esto INCLUYE pedir que se cumpla una regla que ya existe (p. ej. "please log your PowerApps / Studio time in Smartsheet every day"): va como tarea de equipo, o individual si se lo pide a una sola persona.
+NO es tarea (no la pongas en next_steps; si quieres, anótala en omitted):
+- Lo que se resolvió durante la llamada (se respondió la duda o se decidió y no queda nada por hacer): va SOLO en el resumen.
+- Una mención pasajera de una regla o proceso, sin pedido de acción.
+- Una duda o pregunta sin respuesta que nadie se llevó. Solo entra si alguien quedó claramente a cargo de averiguarla.
+- Agradecimientos, elogios, saludos y comentarios de contexto.
+- Un pendiente que ya está abierto en el CONTEXTO, salvo que cambie la fecha o el alcance.
+Máximo 5 tareas: si hay más candidatas, quédate con las de mayor impacto. Cada tarea: empieza con un verbo, es una sola acción, tiene responsable, fecha (la que se mencionó o se deduce sin duda; si no, null), prioridad y alcance (equipo o individual).`;
+
+const MARCO_COACHING = `MARCO DE COACHING
+- KPIs del rol: casos, horas y QA (ver RENDIMIENTO).
+- Goals individuales (ver GOALS DE BAMBOO), de dos tipos: performance (brechas de conocimiento, inglés, herramientas) y desarrollo personal (comunicación, organización, etc.).
+- Si una tarea apoya un KPI o un goal de la lista, indícalo en link. No inventes goals; si no hay relación clara, link = null.`;
+
 async function analyze(db: DB, admin: DB, meetingId: string, who: Who) {
   const { userId, isAdmin } = who;
   const { data: m, error } = await db.from("meetings").select("*").eq("id", meetingId).single();
   if (error || !m) throw new Error("Reunión no encontrada.");
   if (!isAdmin && m.created_by !== userId) throw new Error("Solo puedes analizar reuniones que subiste tú.");
   if (!m.transcript || m.transcript.trim().length < 20) throw new Error("La reunión no tiene transcripción o notas.");
+  const modo = m.kind === "1-1" ? "1:1" : "grupal";
 
   // El roster completo (solo nombres y grupos) se lee con permisos de servicio
   // para que la IA reconozca a cualquier persona mencionada, aunque el lead no la vea.
@@ -194,103 +355,166 @@ async function analyze(db: DB, admin: DB, meetingId: string, who: Who) {
     : { data: null as any };
   const uploader: any = creator?.role === "lead" ? r.people.find((p: any) => p.id === creator.person_id) : null;
   const withP: any = r.people.find((p: any) => p.id === m.person_id);
-  // Contexto: la persona + su grupo (si es lead). Se lee con los permisos de quien pide.
+  // 1:1 → la persona. Grupal → el grupo de la persona (si es lead) o el de quien la subió.
   let ids: string[] = withP ? [withP.id] : [];
-  if (withP?.is_lead && withP.group_id) ids = r.people.filter((p: any) => p.group_id === withP.group_id).map((p: any) => p.id);
-  if (uploader && uploader.group_id) ids = [...new Set([...ids, ...r.people.filter((p: any) => p.group_id === uploader.group_id).map((p: any) => p.id)])];
-  const ctx = await personContext(db, ids, { insights: 4 });
-  const prev = m.person_id ? await prevMeetings(admin, m.person_id, who, m.id, 3) : [];
+  if (modo === "grupal") {
+    const gid = withP?.is_lead && withP.group_id ? withP.group_id : uploader?.group_id;
+    if (gid) ids = [...new Set([...ids, ...r.people.filter((p: any) => p.group_id === gid && p.status === "activo").map((p: any) => p.id)])];
+  }
+  // Datos de las personas con los permisos de quien pide (lo que no ve, no entra)
+  const { data: foco } = ids.length ? await db.from("people").select("id,full_name,bamboo_id").in("id", ids) : { data: [] as any[] };
+  const [ctx, kpis, goals, criterio] = await Promise.all([
+    personContext(db, ids, { insights: 2 }),
+    kpiContext(db, foco ?? []),
+    goalsContext(db, foco ?? []),
+    criterioLider(admin, m.created_by),
+  ]);
+  const prev = m.person_id ? await prevMeetings(admin, m.person_id, who, m.id, 2) : [];
 
   const tool = {
-    name: "registrar_analisis",
-    description: "Registra el análisis estructurado de la reunión.",
+    name: "registrar_reunion",
+    description: "Registra el resultado de la reunión.",
     input_schema: {
       type: "object",
       properties: {
-        summary: { type: "string", description: "Resumen objetivo de 4-8 frases: qué se habló, decisiones, dirección. NO incluyas comentarios sobre otros leads (personas marcadas LEAD que no sean con quien fue la reunión): esos van solo en people." },
-        topics: { ...strArr, description: "Temas tratados (cortos)" },
-        people: {
+        summary: { type: "string", description: "3 a 4 frases (máximo 70 palabras): de qué se habló, qué se decidió y qué quedó resuelto en la llamada. Sin comentarios sobre otros leads." },
+        next_steps: {
           type: "array",
-          description: "Una entrada por cada persona del equipo mencionada con algo relevante.",
+          maxItems: 5,
+          description: "Máximo 5. Solo pedidos o compromisos de acción concretos (ver reglas). Puede ir vacío.",
           items: {
             type: "object",
             properties: {
-              name: { type: "string", description: "Nombre tal como aparece en el roster (o como se dijo si no está)" },
-              person_id: { type: ["string", "null"], description: "id EXACTO del roster, o null si no se puede identificar con seguridad" },
-              feedback: {
-                type: "array",
-                items: {
-                  type: "object",
-                  properties: {
-                    kind: { type: "string", enum: KINDS },
-                    category: { type: "string", description: `Una de: ${CATEGORIES}` },
-                    body: { type: "string", description: "Observación concreta en 1-2 frases" },
-                  },
-                  required: ["kind", "body"],
-                },
-              },
-              suggestions: { type: "array", description: "0-2 métodos concretos para esta persona (solo si hay algo que trabajar)", items: suggestionSchema },
+              body: { type: "string", description: "Acción concreta, empieza con verbo, máximo 15 palabras" },
+              scope: { type: "string", enum: ["equipo", "individual"], description: "equipo: se le pide a todo el equipo; individual: a una persona" },
+              person_id: { type: ["string", "null"], description: "Individual: id EXACTO del roster de quien la hace o sobre quien es. Equipo: null" },
+              owner: { type: "string", enum: ["equipo", "lead", "persona", "gus"], description: "Responsable. 'equipo': todo el equipo (solo con scope equipo). 'persona': la propia persona de person_id. 'lead': el líder que dirige la reunión. 'gus': solo si Gus se comprometió." },
+              due_date: { type: ["string", "null"], description: "AAAA-MM-DD solo si se mencionó o se deduce sin duda (p. ej. 'el viernes'); si no, null" },
+              priority: { type: "string", enum: ["alta", "media", "baja"], description: "alta: urgente o con impacto en cliente/calidad/personas; media: importante sin urgencia; baja: mejora o seguimiento suave" },
+              link: { type: ["string", "null"], description: "KPI o goal al que apunta: 'KPI: Cases', 'KPI: Hours', 'KPI: QA', 'Goal (performance): <título>' o 'Goal (development): <título>'. null si no aplica." },
+              evidence: { type: "string", description: "Paráfrasis breve (máx. 15 palabras) del momento en que se pidió o se comprometió" },
             },
-            required: ["name", "person_id", "feedback", "suggestions"],
+            required: ["body", "scope", "person_id", "owner", "due_date", "priority", "link", "evidence"],
           },
         },
-        actions: {
+        alerts: { type: "array", maxItems: 3, items: str, description: "Solo riesgos reales (cliente, calidad, plazos, salud o permanencia de una persona). Máximo 3. Vacío si no hay." },
+        kudos_suggestions: {
           type: "array",
-          description: "Siguientes pasos acordados o necesarios.",
+          description: "Opcional. Como máximo uno por persona, solo por un logro concreto que se mencionó (no por agradecimientos de cortesía).",
           items: {
             type: "object",
             properties: {
-              body: { type: "string", description: "Acción concreta empezando con verbo" },
-              person_id: { type: ["string", "null"], description: "Sobre quién es (id del roster) o null si es general" },
-              owner: { type: "string", enum: ["gus", "lead", "persona"], description: "A cargo de: por defecto 'lead' (el lead responsable de esa persona). 'persona' solo si la tarea la ejecuta claramente la propia persona (p. ej. 'Dylan termina el curso'). 'gus' solo si Gus se comprometió a hacerlo." },
-              due_date: { type: ["string", "null"], description: "AAAA-MM-DD solo si se mencionó o se deduce claramente" },
-              priority: { type: "string", enum: ["alta", "media", "baja"], description: "alta: urgente o con impacto en cliente/calidad/personas; media: importante sin urgencia; baja: mejora o seguimiento suave" },
+              person_id: { type: ["string", "null"], description: "id EXACTO del roster" },
+              name: str,
+              category: { type: "string", enum: KUDOS_CATS },
+              note: { type: "string", description: "Una frase: qué logró, concreto" },
             },
-            required: ["body", "person_id", "owner", "due_date", "priority"],
+            required: ["person_id", "name", "category", "note"],
           },
         },
         suggestion_updates: {
           type: "array",
-          description: "Si en la reunión se reportó cómo fue alguna sugerencia EXISTENTE del contexto.",
+          description: "Solo si en la reunión se reportó cómo fue alguna sugerencia EXISTENTE del contexto.",
           items: {
             type: "object",
-            properties: {
-              suggestion_id: str,
-              outcome: { type: "string", enum: ["funcionó", "parcial", "no funcionó"] },
-              comment: str,
-            },
+            properties: { suggestion_id: str, outcome: { type: "string", enum: ["funcionó", "parcial", "no funcionó"] }, comment: str },
             required: ["suggestion_id", "outcome", "comment"],
           },
         },
-        next_meeting_topics: { ...strArr, description: "Temas a retomar en la próxima reunión" },
+        omitted: {
+          type: "array",
+          maxItems: 6,
+          description: "Candidatas que descartaste como tarea, para que el líder las vea si quiere (máximo 6, las más dudosas).",
+          items: {
+            type: "object",
+            properties: { text: { type: "string", description: "Máximo 15 palabras" }, reason: { type: "string", enum: OMIT_REASONS } },
+            required: ["text", "reason"],
+          },
+        },
         coaching: coachingSchema,
-        risks: { ...strArr, description: "Riesgos o alertas (personas, plazos, calidad)" },
       },
-      required: ["summary", "topics", "people", "actions", "suggestion_updates", "next_meeting_topics", "risks", "coaching"],
+      required: ["summary", "next_steps", "alerts", "kudos_suggestions", "suggestion_updates", "omitted", "coaching"],
     },
   };
 
-  const user = `REUNIÓN: ${m.kind} del ${m.meeting_date} con ${withP?.full_name ?? "—"}${withP?.is_lead ? " (lead de grupo)" : ""}.${uploader ? `\nLa subió el lead ${uploader.full_name}, que gestiona a esa gente.` : ""}
+  const foco1 = modo === "1:1"
+    ? `MODO 1:1 con ${withP?.full_name ?? "—"}. Enfócate en esa persona: sus tareas, las del líder sobre ella y su desarrollo (KPIs y goals). Lo de otras personas entra solo si es un compromiso concreto.`
+    : `MODO GRUPAL${withP ? ` (equipo de ${withP.full_name})` : ""}. Separa tareas de equipo (scope equipo, person_id null, owner equipo o lead) de tareas individuales (scope individual, con person_id). Usa KPIs y goals solo cuando una tarea apunta claramente a uno.`;
+
+  const user = `REUNIÓN del ${m.meeting_date}. ${foco1}${uploader ? `\nLa dirigió el lead ${uploader.full_name}.` : "\nLa dirigió Gus."}
 ${langRule("auto")}
-Hoy es ${new Date().toISOString().slice(0, 10)}.
+CALENDARIO: ${calendario()}. Usa estas fechas para "el viernes", "antes del miércoles", "desde el lunes", etc. ("antes del X" = a más tardar ese día X: "antes del viernes" es ese viernes).
 
 ROSTER (id | nombre | grupo):
 ${r.text}
 
-REUNIONES ANTERIORES CON ESTA PERSONA:
+REUNIONES ANTERIORES CON ESTA PERSONA (resumen):
 ${(prev ?? []).map((p: any) => `- ${p.meeting_date}: ${p.summary}`).join("\n") || "—"}
 
-CONTEXTO PREVIO (feedback, sugerencias y su resultado, pendientes abiertos):
+CONTEXTO (sugerencias y su resultado, pendientes abiertos):
 ${ctx || "—"}
 
+RENDIMIENTO (KPIs del rol):
+${kpis || "—"}
+
+GOALS DE BAMBOO EN CURSO:
+${goals || "—"}
+
+${REGLAS_TAREAS}
+
+${MARCO_COACHING}
+
+ALERTAS: solo riesgos reales; máximo 3; si no hay, vacío.
+KUDOS: opcionales; como máximo uno por persona y solo por un logro concreto.
+${criterio ? `\nCRITERIO DE ESTE LÍDER (sus decisiones recientes sobre sugerencias de la IA; ajústate a ellas):\n${criterio}\n` : ""}
 TRANSCRIPCIÓN / NOTAS (puede estar en español o inglés, con apodos y errores de transcripción):
 """
 ${m.transcript.slice(0, 120000)}
 """
 
-Analiza y registra. Identifica a cada persona con el roster (apodos como "Vike", "Gustavish", "Javi A.", "Sebas", "Fer", "Diego D." cuentan). Si una persona no está en el roster, deja person_id en null.`;
+Analiza y registra. Identifica a cada persona con el roster (los apodos cuentan). Si una persona no está en el roster, deja person_id en null.`;
 
-  const analysis = await callClaude(COACH_STYLE, user, tool, 10000);
+  const MAX_OUT = 4000;
+  const sistema = COACH_STYLE;
+  const meta: { usage?: any } = {};
+  const raw: any = await claudeConTope(admin, who, "meeting_analyze", sistema, user, tool, MAX_OUT, MODEL, meta);
+  const entrada = meta.usage?.input_tokens ?? 0, salida = meta.usage?.output_tokens ?? 0;
+
+  // El servidor también aplica los máximos, aunque el modelo no los respete
+  const enRoster = (id: unknown) => (typeof id === "string" && r.people.some((p: any) => p.id === id) ? id : null);
+  const vistos = new Set<string>();
+  const analysis = {
+    version: 2,
+    mode: modo,
+    summary: String(raw.summary ?? "").trim(),
+    next_steps: (Array.isArray(raw.next_steps) ? raw.next_steps : []).filter((a: any) => a?.body?.trim()).slice(0, 5).map((a: any) => {
+      const scope = a.scope === "equipo" ? "equipo" : "individual";
+      const person_id = scope === "equipo" ? null : enRoster(a.person_id);
+      let owner = ["equipo", "lead", "persona", "gus"].includes(a.owner) ? a.owner : "lead";
+      if (owner === "equipo" && scope !== "equipo") owner = person_id ? "persona" : "lead";
+      if (owner === "persona" && !person_id) owner = "lead";
+      return {
+        body: String(a.body).trim(), scope, person_id, owner,
+        due_date: /^\d{4}-\d{2}-\d{2}$/.test(a.due_date ?? "") ? a.due_date : null,
+        priority: ["alta", "media", "baja"].includes(a.priority) ? a.priority : "media",
+        link: a.link ? String(a.link).trim() : null,
+        evidence: a.evidence ? String(a.evidence) : null,
+      };
+    }),
+    alerts: (Array.isArray(raw.alerts) ? raw.alerts : []).map((x: unknown) => String(x).trim()).filter(Boolean).slice(0, 3),
+    kudos_suggestions: (Array.isArray(raw.kudos_suggestions) ? raw.kudos_suggestions : []).map((k: any) => ({
+      person_id: enRoster(k.person_id), name: String(k.name ?? ""), category: KUDOS_CATS.includes(k.category) ? k.category : "Logro", note: String(k.note ?? "").trim(),
+    })).filter((k: any) => {
+      const clave = k.person_id ?? k.name.toLowerCase();
+      if (!k.note || !clave || vistos.has(clave)) return false;
+      vistos.add(clave);
+      return true;
+    }),
+    suggestion_updates: Array.isArray(raw.suggestion_updates) ? raw.suggestion_updates : [],
+    omitted: (Array.isArray(raw.omitted) ? raw.omitted : []).slice(0, 6),
+    coaching: Array.isArray(raw.coaching) ? raw.coaching : [],
+    usage: { input_tokens: entrada, output_tokens: salida, cost_usd: Number(costo(MODEL, entrada, salida).toFixed(4)) },
+  };
   const { error: upErr } = await db.from("meetings").update({ analysis, summary: analysis.summary, status: "analizado" }).eq("id", m.id);
   if (upErr) throw new Error(upErr.message);
   return { analysis };
@@ -407,7 +631,7 @@ ${SOBRIO}
 - Equilibra lo positivo y lo que hay que mejorar: si hay kudos, inclúyelos en el resumen y abre la reunión reconociéndolos con un ejemplo concreto.
 - Las incidencias se tratan como oportunidades de mejora con una acción clara, nunca como castigo.
 Máximo 3 puntos sugeridos.`;
-  return { prep: await callClaude(COACH_STYLE, user, tool, 3000) };
+  return { prep: await claudeConTope(admin, who, "coach_prep", COACH_STYLE, user, tool, 3000) };
 }
 
 // ---------------------------------------------------------------------
@@ -455,7 +679,9 @@ async function recommend(db: DB, admin: DB, meetingId: string, who: Who) {
   if (!who.isAdmin && m.created_by !== who.userId) throw new Error("Solo puedes pedir recomendaciones de reuniones que subiste tú.");
   if (!m.transcript && !m.summary) throw new Error("La reunión no tiene texto.");
   const { data: p } = m.person_id ? await admin.from("people").select("full_name").eq("id", m.person_id).single() : { data: null as any };
-  const ids = (m.analysis?.people ?? []).map((x: any) => x.person_id).filter(Boolean);
+  // Cambio 44: el análisis nuevo no tiene "people"; las personas salen de las tareas y los kudos
+  const ids = [...new Set([...(m.analysis?.people ?? []), ...(m.analysis?.next_steps ?? []), ...(m.analysis?.kudos_suggestions ?? [])]
+    .map((x: any) => x.person_id).filter(Boolean))];
   const ctx = await personContext(db, ids, { insights: 4 });
   const tool = {
     name: "recomendar",
@@ -475,7 +701,7 @@ TRANSCRIPCIÓN / NOTAS:
 """
 ${String(m.transcript ?? "").slice(0, 80000)}
 """`;
-  const out = await callClaude(COACH_STYLE, user, tool, 3000);
+  const out = await claudeConTope(admin, who, "coach_recommend", COACH_STYLE, user, tool, 3000);
   const analysis = { ...(m.analysis ?? {}), coaching: out.coaching ?? [] };
   const { error } = await db.from("meetings").update({ analysis }).eq("id", m.id);
   if (error) throw new Error(error.message);
@@ -573,7 +799,7 @@ async function sha256(s: string) {
   const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
   return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
-async function traducir(admin: any, textos: string[]) {
+async function traducir(admin: any, who: Who, textos: string[]) {
   const lista = [...new Set(textos.filter((x) => typeof x === "string").map((x) => x.slice(0, 3000)).filter((x) => x.trim()))].slice(0, 60);
   if (!lista.length) return {};
   const hashes = await Promise.all(lista.map((x) => sha256("en|" + x)));
@@ -594,7 +820,8 @@ async function traducir(admin: any, textos: string[]) {
 
 ITEMS (JSON):
 ${JSON.stringify(faltan.map((o) => o.x))}`;
-    const r: any = await callClaude("You are a precise translator from Spanish to English.", user, tool, 4000, Deno.env.get("TRANSLATE_MODEL") ?? "claude-haiku-5-5");
+    // Cambio 44b: solo lo que no está en caché llama a la IA, con los mismos topes de gasto
+    const r: any = await claudeConTope(admin, who, "coach_translate", "You are a precise translator from Spanish to English.", user, tool, 4000, Deno.env.get("TRANSLATE_MODEL") ?? "claude-haiku-5-5");
     const out: string[] = Array.isArray(r?.items) ? r.items : [];
     const filas = faltan.map((o, i) => ({ hash: o.h, lang: "en", source: o.x, result: typeof out[i] === "string" && out[i].trim() ? out[i] : o.x }));
     for (const f of filas) porHash.set(f.hash, f.result);
@@ -686,16 +913,19 @@ Deno.serve(async (req) => {
     const { data: me } = await db.from("profiles").select("*").eq("id", user.id).single();
     const isAdmin = me?.role === "admin";
     if (me?.disabled) return json({ error: "Tu acceso está desactivado." }, 403);
+    // Cambio 42: solo cuentas creadas por el admin. Una cuenta sin perfil, o una "Persona" sin ficha del equipo
+    // (por ejemplo, alguien que se registró solo), no puede usar ninguna acción, tampoco la traducción con IA.
+    if (!me || (me.role === "member" && !me.person_id)) return json({ error: "Tu cuenta no está vinculada a una persona del equipo." }, 403);
     const body = await req.json().catch(() => ({}));
     const action = body.action as string;
     const admin0 = createClient(SUPABASE_URL, SERVICE_KEY);
+    const who: Who = { userId: user.id, myPid: me?.person_id ?? null, isAdmin };
     // Traducir lo que ya se ve en pantalla: disponible para todos (también las personas del equipo)
-    if (action === "translate") return json({ results: await traducir(admin0, Array.isArray(body.texts) ? body.texts : []) });
+    if (action === "translate") return json({ results: await traducir(admin0, who, Array.isArray(body.texts) ? body.texts : []) });
     if (me?.role === "member") return json({ error: "Esta función es solo para líderes." }, 403);
 
     const admin = createClient(SUPABASE_URL, SERVICE_KEY);
 
-    const who: Who = { userId: user.id, myPid: me?.person_id ?? null, isAdmin };
     if (action === "prep") {
       const r = await prep(db, admin, body.person_id, who, body.lang);
       return json({ ...r, generation: await guardarIA(admin, who, body.person_id, "prep", r.prep, body.lang) });

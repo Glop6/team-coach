@@ -53,6 +53,10 @@ export function createApi() {
       // Cambio 20: comentarios en pendientes y "mis reuniones" (solo personas del equipo). Sin el SQL, todo sigue igual.
       { const { data: ac, error: ae } = await sb.from("action_comments").select("*").order("created_at").limit(5000); out.action_comments = ae ? [] : ac ?? []; out.action_comments_error = ae ? ae.message : null; }
       { const { data: mm, error: me } = await sb.rpc("my_meetings"); out.my_meetings = me ? [] : mm ?? []; }
+      // Cambio 44: qué sugerencias de la IA aceptó o rechazó cada líder (últimos 90 días). Sin el SQL 30, queda vacío.
+      { const desde = new Date(Date.now() - 90 * 86400000).toISOString();
+        const { data: fb, error: fe } = await sb.from("ai_feedback").select("*").gte("created_at", desde).order("created_at", { ascending: false }).limit(5000);
+        out.ai_feedback = fe ? [] : fb ?? []; }
       // Quiénes son líderes (aunque no sean de mis grupos)
       try { const { data: lids } = await sb.rpc("lead_ids"); out.lead_ids = (lids ?? []).map((x) => (typeof x === "string" ? x : x.lead_ids ?? Object.values(x)[0])); } catch (_) { out.lead_ids = []; }
       // Reuniones que Gus compartió con un lead: solo resumen y temas
