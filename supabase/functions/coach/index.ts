@@ -443,7 +443,7 @@ async function analyze(db: DB, admin: DB, meetingId: string, who: Who) {
 
   const user = `REUNIÓN del ${m.meeting_date}. ${foco1}${uploader ? `\nLa dirigió el lead ${uploader.full_name}.` : "\nLa dirigió Gus."}
 ${langRule("auto")}
-CALENDARIO: ${calendario()}. Usa estas fechas para "el viernes", "antes del miércoles", "desde el lunes", etc. ("antes del X" = el día anterior a X).
+CALENDARIO: ${calendario()}. Usa estas fechas para "el viernes", "antes del miércoles", "desde el lunes", etc. ("antes del X" = a más tardar ese día X: "antes del viernes" es ese viernes).
 
 ROSTER (id | nombre | grupo):
 ${r.text}
