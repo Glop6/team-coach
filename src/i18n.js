@@ -1,5 +1,7 @@
 // Traducciones al inglés (Cambio 6). La clave es el texto en español.
 export const EN = {
+  // Cambio 46
+  "La mayoría de quienes hablan no son del equipo. Revisa que sea la transcripción correcta: las tareas vienen sin marcar.": "Most of the people speaking are not on the team. Check that it's the right transcript: tasks come unchecked.",
   // Cambio 45
   "otro grupo": "other group",
   "Fuera de Team Coach: queda a cargo del líder. Márcala si la quieres guardar.": "Not in Team Coach: assigned to the leader. Check it if you want to keep it.",
