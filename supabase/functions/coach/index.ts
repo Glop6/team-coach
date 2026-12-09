@@ -6,6 +6,7 @@
 //                   y respeta los topes de gasto de perf.app_settings.ai_limits (registra en perf.ai_usage)
 //                   Cambio 44b: prep, recommend y translate usan los mismos topes (claudeConTope)
 //                   Cambio 45: regla de nombres (otros grupos e invitados) y aviso de transcript equivocado
+//                   Cambio 46: owner de otro grupo = esa persona; aviso también si la mayoría que habla no es del equipo
 //    prep           (admin / lead) → prepara la próxima reunión con alguien
 //    ideas          (admin)  → nuevas ideas / métodos para una persona
 //    idea_solutions (todos)  → soluciones para un problema/idea del banco
@@ -66,7 +67,7 @@ const langRule = (_lang?: string) =>
 async function callClaude(system: string, user: string, tool: Record<string, unknown>, maxTokens = 8000, model = MODEL, meta?: { usage?: any }) {
   const key = Deno.env.get("ANTHROPIC_API_KEY");
   if (!key) throw new Error("Falta el secreto ANTHROPIC_API_KEY en Supabase (Edge Functions → Secrets).");
-  const r = await fetch("https://api.anthropic.com/v1/messages", {
+  const r = await fetch(Deno.env.get("ANTHROPIC_URL") || "https://api.anthropic.com/v1/messages", {   // ANTHROPIC_URL: solo para pruebas locales
     method: "POST",
     headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({
@@ -340,7 +341,7 @@ Máximo 5 tareas: si hay más candidatas, quédate con las de mayor impacto. Cad
 //  · tareas de equipo: siempre;
 //  · persona del roster de otro grupo: la tarea se crea y se le asigna a ella;
 //  · persona que no está en el roster: tarea para el líder con el nombre en guest_name (el servidor la deja sin marcar).
-// El aviso de transcript equivocado lo calcula el servidor (transcriptoAjeno), no el modelo.
+// El aviso de transcript equivocado lo calcula el servidor (avisoTranscript), no el modelo.
 const REGLA_NOMBRES = `QUIÉN HACE CADA TAREA (regla de nombres). Nunca descartes una tarea solo porque la persona no es del grupo de la reunión o no está en el roster:
 - Tareas de equipo (p. ej. "registren el tiempo en Smartsheet"): créalas siempre, aunque no reconozcas los nombres de quienes hablan.
 - Persona del ROSTER, aunque sea de otro grupo: crea la tarea con su person_id, person_name y owner "persona".
@@ -352,14 +353,30 @@ const MARCO_COACHING = `MARCO DE COACHING
 - Goals individuales (ver GOALS DE BAMBOO), de dos tipos: performance (brechas de conocimiento, inglés, herramientas) y desarrollo personal (comunicación, organización, etc.).
 - Si una tarea apoya un KPI o un goal de la lista, indícalo en link. No inventes goals; si no hay relación clara, link = null.`;
 
-// Cambio 45: true si ninguna de estas personas aparece en el texto (nombre, apellido o apodo de 3+ letras).
-// Sin personas para buscar (p. ej. reunión sin persona), no avisa.
-function transcriptoAjeno(texto: string, personas: any[]): boolean {
-  if (!personas.length) return false;
-  const norm = (x: string) => ` ${String(x ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ")} `;
-  const t = norm(texto);
-  return !personas.some((p) => [...String(p.full_name ?? "").split(/\s+/), p.nickname ?? ""]
-    .map((w) => norm(w).trim()).filter((w) => w.length >= 3).some((w) => t.includes(` ${w} `)));
+// Cambio 45/46: aviso de posible transcript equivocado. No bloquea nada: solo deja las tareas sin marcar.
+//  · "nadie":   no aparece nadie del 1:1 o del grupo (nombre, apellido o apodo de 3+ letras, sin tildes).
+//  · "mayoria": de quienes hablan (líneas "Nombre: …", con o sin hora), más de la mitad no son del equipo.
+//               Solo se mira si hay 2 o más hablantes distintos. Un nombre que no se reconoce cuenta como de fuera.
+const normTx = (x: string) => ` ${String(x ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ")} `;
+const clavesDe = (p: any) => [...String(p.full_name ?? "").split(/\s+/), p.nickname ?? ""].map((w) => normTx(w).trim()).filter((w) => w.length >= 3);
+function hablantes(texto: string): string[] {
+  const out = new Set<string>();
+  for (const linea of String(texto ?? "").split("\n")) {
+    const mm = linea.match(/^\s*(?:\[?\d{1,2}:\d{2}(?::\d{2})?\]?\s*[-–]?\s*)?([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ.'()\- ]{1,40}?)\s*:\s/);
+    if (mm && mm[1].trim().split(/\s+/).length <= 5) out.add(mm[1].trim());
+  }
+  return [...out];
+}
+function avisoTranscript(texto: string, foco: any[], equipo: any[]): false | "nadie" | "mayoria" {
+  const t = normTx(texto);
+  const aparece = (p: any) => clavesDe(p).some((w) => t.includes(` ${w} `));
+  if (foco.length && !foco.some(aparece)) return "nadie";
+  const hs = hablantes(texto);
+  if (hs.length >= 2) {
+    const deEquipo = hs.filter((h) => { const n = normTx(h); return equipo.some((p) => clavesDe(p).some((w) => n.includes(` ${w} `))); }).length;
+    if (hs.length - deEquipo > hs.length / 2) return "mayoria";
+  }
+  return false;
 }
 
 async function analyze(db: DB, admin: DB, meetingId: string, who: Who) {
@@ -507,11 +524,13 @@ Analiza y registra. Identifica a cada persona con el roster (los apodos cuentan)
   const raw: any = await claudeConTope(admin, who, "meeting_analyze", sistema, user, tool, MAX_OUT, MODEL, meta);
   const entrada = meta.usage?.input_tokens ?? 0, salida = meta.usage?.output_tokens ?? 0;
 
-  // Cambio 45: aviso de transcript equivocado, solo si no aparece NADIE del 1:1 o del grupo (sin contar a quien la dirige).
-  // Se busca el nombre, el apellido o el apodo en el texto, sin tildes ni mayúsculas. Con el aviso, todas las tareas van sin marcar.
+  // Cambio 45/46: aviso de transcript equivocado (ver avisoTranscript). Con el aviso, todas las tareas van sin marcar.
+  // Foco: la persona del 1:1 o la gente del grupo (sin quien dirige). Equipo: el grupo de la reunión, la persona y quien dirige.
   const quienDirige = uploader?.id ?? null;
   const focoIds = modo === "1:1" ? (withP ? [withP.id] : []) : ids.filter((id) => id !== quienDirige);
-  const transcript_warning = transcriptoAjeno(m.transcript, r.people.filter((p: any) => focoIds.includes(p.id)));
+  const grupoReunion = withP?.group_id ?? uploader?.group_id ?? null;
+  const equipoIds = new Set([...r.people.filter((p: any) => grupoReunion && p.group_id === grupoReunion).map((p: any) => p.id), ...ids, ...(quienDirige ? [quienDirige] : [])]);
+  const transcript_warning = avisoTranscript(m.transcript, r.people.filter((p: any) => focoIds.includes(p.id)), r.people.filter((p: any) => equipoIds.has(p.id)));
 
   // El servidor también aplica los máximos, aunque el modelo no los respete
   const enRoster = (id: unknown) => (typeof id === "string" && r.people.some((p: any) => p.id === id) ? id : null);
@@ -527,6 +546,8 @@ Analiza y registra. Identifica a cada persona con el roster (los apodos cuentan)
       let owner = ["equipo", "lead", "persona", "gus"].includes(a.owner) ? a.owner : "lead";
       if (owner === "equipo" && scope !== "equipo") owner = person_id ? "persona" : "lead";
       if (owner === "persona" && !person_id) owner = "lead";
+      // Cambio 46: persona de otro grupo → es su tarea (aunque sea líder de su grupo), salvo que Gus se la haya llevado
+      if (person_id && !equipoIds.has(person_id) && owner !== "gus") owner = "persona";
       // Persona fuera de Team Coach: tarea del líder con el nombre entre paréntesis, sin marcar
       const guest = !person_id && scope === "individual" && a.guest_name ? String(a.guest_name).trim() : "";
       let body = String(a.body).trim();
@@ -535,7 +556,7 @@ Analiza y registra. Identifica a cada persona con el roster (los apodos cuentan)
         body, scope, person_id, owner,
         person_name: person_id ? r.people.find((p: any) => p.id === person_id)?.full_name ?? null : null,
         guest_name: guest || null,
-        unchecked: !!guest || transcript_warning,
+        unchecked: !!guest || !!transcript_warning,
         due_date: /^\d{4}-\d{2}-\d{2}$/.test(a.due_date ?? "") ? a.due_date : null,
         priority: ["alta", "media", "baja"].includes(a.priority) ? a.priority : "media",
         link: a.link ? String(a.link).trim() : null,

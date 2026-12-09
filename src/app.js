@@ -1343,14 +1343,24 @@ function ReviewIA({ id }) {
   const canHandle = (pid) => isAdmin || (!!pid && pid !== myPid && !!idx.person(pid) && !idx.isLead(pid));
   const valid = (pid) => (idx.person(pid) ? pid : null);
   const v2 = an?.version === 2;
+  // Cambio 46: ¿la persona es de otro grupo que el de la reunión? Vale para el admin y para el líder.
+  // Para el líder: alguien que no es de su gente (ni él). Para el admin: alguien de otro grupo que la persona de la reunión.
+  const grupoReunion = idx.person(m?.person_id)?.group_id ?? null;
+  const esDeOtroGrupo = (pid) => !!pid && (isAdmin
+    ? pid !== m?.person_id && idx.person(pid)?.group_id !== grupoReunion
+    : pid !== myPid && !canHandle(pid));
 
   const [summary, setSummary] = useState(an?.summary ?? "");
   const [steps, setSteps] = useState(() => (v2 ? an.next_steps ?? [] : (an?.actions ?? []).map((a) => ({ ...a, scope: a.person_id ? "individual" : "equipo" })))
     .map((a) => {
       const pid = isAdmin ? valid(a.person_id) : a.person_id;
-      return { ...a, person_id: pid, owner: a.owner === "equipo" ? "lead" : a.owner ?? "lead", scope: a.scope === "equipo" ? "equipo" : "individual",
+      const otro = esDeOtroGrupo(pid);
+      let owner = a.owner === "equipo" ? "lead" : a.owner ?? "lead";
+      if (otro && owner !== "gus") owner = "persona";   // Cambio 46: es su tarea, aunque sea líder de su grupo
+      return { ...a, person_id: pid, owner, scope: a.scope === "equipo" ? "equipo" : "individual",
         // Cambio 45: invitados y transcript dudoso vienen sin marcar (unchecked); el líder decide
-        priority: PRIORITIES.includes(a.priority) ? a.priority : "media", private: defaultPrivate(pid), keep: !a.unchecked, defOff: !!a.unchecked, ia: true, orig: a.body };
+        // Cambio 46: una tarea asignada a alguien de otro grupo no es privada (aunque sea líder)
+        priority: PRIORITIES.includes(a.priority) ? a.priority : "media", private: otro ? false : defaultPrivate(pid), keep: !a.unchecked, defOff: !!a.unchecked, ia: true, orig: a.body };
     }));
   const [alerts, setAlerts] = useState(() => ((v2 ? an.alerts : an?.risks) ?? []).map((x) => ({ body: x, orig: x, keep: true })));
   const [kudos, setKudos] = useState(() => (v2 ? an.kudos_suggestions ?? [] : []).map((k) => ({ ...k, person_id: valid(k.person_id), keep: false, orig: k.note })));
@@ -1366,10 +1376,11 @@ function ReviewIA({ id }) {
   // queda "sobre" el líder y "a cargo de" esa persona, que la ve en su espacio.
   const otroGrupo = (a) => !isAdmin && !!a.person_id && a.person_id !== myPid && !canHandle(a.person_id);
   const nombreDe = (a) => idx.person(a.person_id)?.full_name ?? a.person_name ?? "—";
+  // Cambio 46: la persona siempre es una opción (antes, si era líder de su grupo, quedaba fuera y el selector mostraba "Gus")
   const ownerOptions = (a) => {
-    const l = idx.person(leadFor(otroGrupo(a) ? null : a.person_id));
+    const l = idx.person(leadFor(esDeOtroGrupo(a.person_id) ? null : a.person_id));
     const pp = a.person_id ? { id: a.person_id, full_name: nombreDe(a) } : null;
-    return [["gus", "Gus"], ...(l ? [["lead", l.full_name]] : []), ...(pp && pp.id !== l?.id ? [["persona", pp.full_name]] : [])];
+    return [["gus", "Gus"], ...(l && l.id !== pp?.id ? [["lead", l.full_name]] : []), ...(pp ? [["persona", pp.full_name]] : [])];
   };
   const escalated = steps.filter((a) => a.keep && a.person_id && !canHandle(a.person_id) && !otroGrupo(a));
   const visibleKudos = kudos.map((k, i) => ({ k, i })).filter(({ k }) => k.person_id && canHandle(k.person_id));
@@ -1436,7 +1447,9 @@ function ReviewIA({ id }) {
     <div class="split"><div class="split-main">
     <header class="page-head"><div><h1>${t("Revisa antes de guardar")}</h1>
       <p class="muted">${t("{k} con {n}, {d}. Desmarca lo que no sirva: la IA aprende de lo que marcas y desmarcas.", { k: t(MEETING_KIND[m.kind]), n: lead?.full_name ?? "—", d: fmtDate(m.meeting_date) })}</p></div></header>
-    ${an.transcript_warning && html`<p class="warn">${t("Nadie del grupo ni de la reunión aparece en la transcripción. Revisa que sea la correcta: las tareas vienen sin marcar.")}</p>`}
+    ${an.transcript_warning && html`<p class="warn">${an.transcript_warning === "mayoria"
+      ? t("La mayoría de quienes hablan no son del equipo. Revisa que sea la transcripción correcta: las tareas vienen sin marcar.")
+      : t("Nadie del grupo ni de la reunión aparece en la transcripción. Revisa que sea la correcta: las tareas vienen sin marcar.")}</p>`}
 
     <section class="block"><h2>${t("Resumen")}</h2><textarea rows="5" value=${summary} onInput=${(e) => setSummary(e.target.value)}></textarea>
       ${isAdmin && html`<p class="small muted">${t("El resumen lo ve la persona con quien fue la reunión. Quita lo que no deba ver.")}</p>`}</section>
