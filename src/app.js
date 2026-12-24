@@ -8,6 +8,7 @@ import { HorasView, ReglasView, BambooPersonBlock, MisHoras, MiDesarrollo } from
 import { IncidenciasView, IncidenciasPersona, conteoMes, umbral, nuevas, vistoDesde, esMia, nombreDe, esKudos } from "./incidencias.js";
 import { MiEspacio, MisIncidencias, MisReuniones, MisPendientes, MisNotas } from "./persona.js";
 import { RendimientoInicio, RendimientoGrupo, RendimientoPersona, hayRendimiento, rangoPerf } from "./rendimiento.js";
+import { AsignarBtn, AsigPanel, AsigPersona, EtiquetaAsig, campanaAsig } from "./asignaciones.js";
 
 const html = htm.bind(h);
 const Ctx = createContext(null);
@@ -336,7 +337,7 @@ function Chip({ p, g }) {
   const s = personStats(data, p.id);
   return html`<a class=${"chip" + (!isActive(p) ? " dim" : "")} href=${"#/persona/" + p.id}>
     <${Avatar} person=${p} group=${g} size="sm" />
-    <span class="chip-name">${p.full_name}${p.nickname ? html` <em>${p.nickname}</em>` : ""}</span>
+    <span class="chip-name">${p.full_name}${p.nickname ? html` <em>${p.nickname}</em>` : ""}<${EtiquetaAsig} personId=${p.id} /></span>
     <span class="chip-meta">
       ${s.late > 0 && html`<b class="m-late" title=${t("Pendientes vencidos")}>${s.late}</b>`}
       ${s.open > 0 && html`<b class="m-open" title=${t("Pendientes abiertos")}>${s.open}</b>`}
@@ -375,6 +376,8 @@ function TeamView() {
       <a href="#/ideas" class="pulse-item"><strong>${data.ideas.filter((i) => i.status !== "resuelta" && i.status !== "descartada").length}</strong> ${t("ideas abiertas")}</a>
     </div>
 
+    <${AsigPanel} />
+
     <div class="legend muted"><span><b class="m-late"></b> ${t("vencidos")}</span><span><b class="m-open"></b> ${t("abiertos")}</span><span><b class="m-use"></b> ${t("métodos en uso")}</span></div>
 
     <div class="bands">
@@ -393,7 +396,7 @@ function TeamView() {
           <div class="band-leads">
             ${leadsShown.map((l) => html`<a class="lead-card" href=${"#/persona/" + l.id}>
               <${Avatar} person=${l} group=${g} size="lg" />
-              <span><strong>${l.full_name}</strong><span class="muted small">${data.group_leads.find((x) => x.group_id === g.id && x.person_id === l.id)?.is_primary ? t("Lead") : t("Co-lead")}</span></span>
+              <span><strong>${l.full_name}</strong><span class="muted small">${data.group_leads.find((x) => x.group_id === g.id && x.person_id === l.id)?.is_primary ? t("Lead") : t("Co-lead")}</span><${EtiquetaAsig} personId=${l.id} /></span>
             </a>`)}
             ${!lead.length && html`<span class="muted small">${t("Reportan directo a Gus")}</span>`}
           </div>
@@ -981,6 +984,7 @@ function PersonView({ id }) {
         <button class="primary" onClick=${() => go("#/preparar/" + p.id)}>${t("Preparar reunión")}</button>
         ${(() => { const u = (aiHist ?? []).find((g) => g.kind === "prep"); return u ? html`<span class="small muted ai-last" title=${t("Generado con IA por {p} · {d}", { p: u.created_by_name ?? "—", d: fmtCuando(u.created_at) })}>${t("Última: {d} · {p}", { d: fmtDate(String(u.created_at).slice(0, 10)), p: firstName(u.created_by_name ?? "") })}</span>` : null; })()}
         ${(isAdmin || (!isMe && !idx.isLead(p.id))) && html`<button onClick=${() => setModal("note")}>${t("Agregar nota")}</button><button onClick=${() => setModal("task")}>${t("Agregar tarea")}</button>`}
+        <${AsignarBtn} person=${p} />
         ${isAdmin && html`<button onClick=${() => setModal("ideas")}>${t("Ideas con IA")}</button>`}
         ${isAdmin && html`<button class="icon" title=${t("Editar")} aria-label=${t("Editar persona")} onClick=${() => setModal("edit")}>✎</button>`}
       </div>
@@ -993,6 +997,7 @@ function PersonView({ id }) {
 
     <${BambooPersonBlock} person=${p} />
     <${IncidenciasPersona} person=${p} />
+    <${AsigPersona} person=${p} />
 
     ${(ledGroups.length > 0) && html`<section class="block">
       <div class="row between"><h2>${t("Su gente")}</h2>${isAdmin && html`<button onClick=${() => setModal("add")}>${t("Agregar persona")}</button>`}</div>
@@ -2151,7 +2156,7 @@ const tsDia = (d) => new Date(d + "T00:00:00").getTime();
 export function campana(ctx) {
   const { data, isAdmin, me, session, bamboo, idx } = ctx;
   const yo = session.user.id;
-  const grupos = [];
+  const grupos = [...campanaAsig(ctx)];   // Cambio 47
   // 1) Kudos e incidencias nuevas (los kudos primero: lo positivo también se ve)
   const todasNuevas = nuevas(ctx);
   const kud = todasNuevas.filter(esKudos);

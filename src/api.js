@@ -57,6 +57,18 @@ export function createApi() {
       { const desde = new Date(Date.now() - 90 * 86400000).toISOString();
         const { data: fb, error: fe } = await sb.from("ai_feedback").select("*").gte("created_at", desde).order("created_at", { ascending: false }).limit(5000);
         out.ai_feedback = fe ? [] : fb ?? []; }
+      // Cambio 47: asignaciones temporales. Sin el SQL 31, la función no aparece y todo sigue igual.
+      { const desde = new Date(Date.now() - 120 * 86400000).toISOString().slice(0, 10);
+        const { data: as, error: ase } = await sb.from("asignaciones").select("*").gte("hasta", desde).order("desde", { ascending: false }).limit(3000);
+        const { data: puede } = ase ? { data: false } : await sb.rpc("can_assign").then((r) => r, () => ({ data: false }));
+        out.asig = { available: !ase, lista: as ?? [], puede: !!puede, proyectos: [], personas: [] };
+        if (!ase && puede) {
+          const [{ data: pr }, { data: ps }] = await Promise.all([
+            sb.from("asignacion_proyectos").select("*").order("orden").order("nombre"),
+            sb.rpc("personas_para_asignar"),
+          ]);
+          out.asig.proyectos = pr ?? []; out.asig.personas = ps ?? [];
+        } }
       // Quiénes son líderes (aunque no sean de mis grupos)
       try { const { data: lids } = await sb.rpc("lead_ids"); out.lead_ids = (lids ?? []).map((x) => (typeof x === "string" ? x : x.lead_ids ?? Object.values(x)[0])); } catch (_) { out.lead_ids = []; }
       // Reuniones que Gus compartió con un lead: solo resumen y temas
