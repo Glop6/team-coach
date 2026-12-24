@@ -1,5 +1,5 @@
 import { h, render, createContext } from "preact";
-import { useState, useEffect, useContext, useMemo, useCallback } from "preact/hooks";
+import { useState, useEffect, useContext, useMemo, useCallback, useRef } from "preact/hooks";
 import htm from "htm";
 import { EN } from "./i18n.js";
 import { deServidor, pareceEspanol } from "./traduce.js";
@@ -9,6 +9,7 @@ import { IncidenciasView, IncidenciasPersona, conteoMes, umbral, nuevas, vistoDe
 import { MiEspacio, MisIncidencias, MisReuniones, MisPendientes, MisNotas } from "./persona.js";
 import { RendimientoInicio, RendimientoGrupo, RendimientoPersona, hayRendimiento, rangoPerf } from "./rendimiento.js";
 import { AsignarBtn, AsigPanel, AsigPersona, EtiquetaAsig, campanaAsig } from "./asignaciones.js";
+import { PrepV2, LiderazgoPersona } from "./prep.js";
 
 const html = htm.bind(h);
 const Ctx = createContext(null);
@@ -841,7 +842,7 @@ function AddToGroup({ lead, onClose }) {
 // Cambio 17: si ya hay una preparación guardada se muestra primero; generar otra es opcional
 const fmtCuando = (ts) => `${fmtDate(String(ts).slice(0, 10))} ${String(new Date(ts).toTimeString()).slice(0, 5)}`;
 // Cambio 18: preparación sobria (resumen arriba, detalle plegado) en pantalla dividida con las notas
-function PrepContent({ person, history, onGenerated }) {
+function PrepContent({ person, history, onGenerated, onPrep }) {
   const { api } = useApp();
   const previas = (history ?? []).filter((g) => g.kind === "prep");
   const [sel, setSel] = useState(previas[0] ?? null);
@@ -874,7 +875,7 @@ function PrepContent({ person, history, onGenerated }) {
         <button onClick=${otraVez}>${t("Generar de nuevo")}</button>
       </span>
     </div>`}
-    ${err ? html`<p class="error">${err}</p>` : busy || !prep ? html`<${Busy} label=${t("La IA está revisando el historial…")} />` : html`<div class="prep">
+    ${err ? html`<p class="error">${err}</p>` : busy || !prep ? html`<${Busy} label=${t("La IA está revisando el historial…")} />` : prep.v === 2 ? html`<${PrepV2} person=${person} gen=${sel} onPrep=${onPrep} key=${sel?.id} />` : html`<div class="prep">
       <p class="lede"><${Tx} s=${prep.headline} /></p>
       ${prep.summary?.length > 0 && html`<section class="prep-sum"><h3>${t("Resumen")}</h3><ul>${prep.summary.map((x) => html`<li><${Tx} s=${x} /></li>`)}</ul></section>`}
       ${prep.suggested_points?.length > 0 && html`<section><h3>${t("Puntos para la reunión")}</h3>${prep.suggested_points.map((s) => html`<div class="point"><strong><${Tx} s=${s.topic} /></strong>${s.why && html`<p class="muted"><${Tx} s=${s.why} /></p>`}<p class="quote">“<${Tx} s=${s.how_to_open} />”</p></div>`)}</section>`}
@@ -896,6 +897,8 @@ function PrepPage({ id }) {
   const { api, idx } = useApp();
   const p = idx.person(id);
   const [hist, setHist] = useState(null);
+  const prepId = useRef(null);   // Cambio 48: preparación (checklist) que se vincula con la reunión al guardarla
+  const vincular = async (m) => { if (prepId.current) await api.update("preparaciones", prepId.current, { meeting_id: m.id }).catch(() => {}); };
   const [notas, setNotas] = useState(() => { try { return localStorage.getItem("tc-prep-notas") !== "0"; } catch (_) { return true; } });
   useEffect(() => { (api.aiHistory ? api.aiHistory(id) : Promise.resolve([])).then(setHist).catch(() => setHist([])); }, [id]);
   if (!p) return html`<section class="page"><${Empty}>${t("No encontré a esta persona o no tienes acceso.")}<//></section>`;
@@ -906,8 +909,8 @@ function PrepPage({ id }) {
       <p class="muted">${t("A la izquierda la preparación; a la derecha tus notas de la reunión.")}</p></div>
       <button onClick=${toggle}>${notas ? t("Ocultar notas") : t("Tomar notas al lado")}</button></header>
     <div class=${"prep-split" + (notas ? "" : " solo")}>
-      <div class="prep-col">${hist === null ? html`<${Busy} />` : html`<${PrepContent} person=${p} history=${hist} onGenerated=${(g) => setHist([g, ...hist])} />`}</div>
-      ${notas && html`<div class="prep-col notes-col"><h2>${t("Notas de la reunión")}</h2><${MeetingForm} personId=${p.id} compact /></div>`}
+      <div class="prep-col">${hist === null ? html`<${Busy} />` : html`<${PrepContent} person=${p} history=${hist} onGenerated=${(g) => setHist([g, ...hist])} onPrep=${(id) => (prepId.current = id)} />`}</div>
+      ${notas && html`<div class="prep-col notes-col"><h2>${t("Notas de la reunión")}</h2><${MeetingForm} personId=${p.id} compact onSaved=${vincular} /></div>`}
     </div>
   </section>`;
 }
@@ -998,6 +1001,7 @@ function PersonView({ id }) {
     <${BambooPersonBlock} person=${p} />
     <${IncidenciasPersona} person=${p} />
     <${AsigPersona} person=${p} />
+    ${(isAdmin || (!isMe && !idx.isLead(p.id))) && html`<${LiderazgoPersona} person=${p} key=${"lid" + p.id} />`}
 
     ${(ledGroups.length > 0) && html`<section class="block">
       <div class="row between"><h2>${t("Su gente")}</h2>${isAdmin && html`<button onClick=${() => setModal("add")}>${t("Agregar persona")}</button>`}</div>
@@ -1259,7 +1263,7 @@ function NewMeeting() {
 }
 
 // Formulario de reunión (también se usa al lado de la preparación). El borrador se guarda en este navegador.
-function MeetingForm({ personId, compact }) {
+function MeetingForm({ personId, compact, onSaved }) {
   const { api, reload, isAdmin, me, data, idx } = useApp();
   const llave = "tc-borrador-" + (personId ?? "nueva");
   const [f, setF] = useState(() => {
@@ -1281,6 +1285,7 @@ function MeetingForm({ personId, compact }) {
     setBusy(mode === "ai" ? t("La IA está leyendo la reunión… (puede tardar 1 minuto)") : t("Ordenando…"));
     try {
       const [m] = await api.insert("meetings", [{ ...f, title: f.title || null, status: "borrador" }]);
+      await onSaved?.(m);
       if (mode === "ai") await api.fn("analyze", { meeting_id: m.id });
       else await organizeMeeting(api, data, idx, m);
       try { localStorage.removeItem(llave); } catch (_) {}

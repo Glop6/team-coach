@@ -167,6 +167,12 @@ export function createApi() {
     async requestSync() {
       try { const { data } = await sb.functions.invoke("bamboo-sync", { body: { source: "regla" } }); return data; } catch (_) { return null; }
     },
+    // Cambio 48: lectura genérica (la usan la preparación de 1:1 y el perfil de liderazgo)
+    async select(table, match = {}, { order, desc = false, limit = 500 } = {}) {
+      let q = sb.from(table).select("*").match(match).limit(limit);
+      if (order) q = q.order(order, { ascending: !desc });
+      return check(await q) ?? [];
+    },
     async removeWhere(table, match) {
       return check(await sb.from(table).delete().match(match));
     },
