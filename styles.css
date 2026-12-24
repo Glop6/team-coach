@@ -977,6 +977,8 @@ details.omitted ul { margin: 0.4rem 0 0; padding-left: 1.1rem; }
 .pv-m.bien { border-left-color: var(--hb-ok); }
 .pv-m.atencion { border-left-color: var(--hb-warn); }
 .pv-m.riesgo { border-left-color: var(--late); }
+.pv-desglose { margin: 0.5rem 0 0; }
+.pv-bamboo { margin: 0.3rem 0 0; } .pv-bamboo.ok { color: var(--ok); } .pv-bamboo.falta { color: var(--hb-warn); }
 .pv-m-top { display: flex; justify-content: space-between; gap: 0.4rem; align-items: flex-start; }
 .pv-v { font-family: var(--font-display); font-size: 1.35rem; line-height: 1.2; }
 .pill.pv-e.bien { background: var(--hb-ok-bg); color: var(--hb-ok); }
@@ -1003,4 +1005,4 @@ details.omitted ul { margin: 0.4rem 0 0; padding-left: 1.1rem; }
 .pv-empty { margin: 0.2rem 0; }
 .pv-estilos { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; }
 @media (max-width: 640px) { .pv-check li { grid-template-columns: 1fr; } }
-.pv-check label.check { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; } .pv-check label.check input { flex: none; }
+.pv-check label.check { display: flex; align-items: flex-start; gap: 0.4rem; } .pv-check label.check input { flex: none; margin-top: 0.2rem; }

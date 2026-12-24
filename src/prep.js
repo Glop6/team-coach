@@ -18,13 +18,17 @@ const nombreMes = (ym) => { const n = (getLang() === "en" ? MESES_EN : MESES_ES)
 
 const METRICA = {
   casos_dia: { label: "Casos por día", fmt: (v) => nf(v) },
-  horas_dia: { label: "Horas por día", fmt: (v) => (v == null ? "—" : nf(v) + " h") },
+  capacidad: { label: "Capacidad", fmt: (v) => (v == null ? "—" : nf(v, 0) + " %") },
+  rework_pct: { label: "% de rework", fmt: (v) => (v == null ? "—" : nf(v) + " %") },
+  horas_dia: { label: "Horas por día", fmt: (v) => (v == null ? "—" : nf(v) + " h") },   // preparaciones anteriores al Cambio 48b
   qa_bugs: { label: "% de bugs en QA", fmt: (v) => (v == null ? "—" : nf(v) + " %") },
   bamboo: { label: "Horas completas en Bamboo", fmt: (v) => (v == null ? "—" : nf(v, 0) + " %") },
 };
 const ESTADO = { bien: "Bien", atencion: "Atención", riesgo: "En riesgo", sin_datos: "Sin datos" };
 const NOTA_SRV = { "sin casos en el mes": "sin casos en el mes", "sin historial de 3 meses": "sin historial de 3 meses", "sin revisiones de QA": "sin revisiones de QA",
-  "sin datos en Rendimiento": "sin datos en Rendimiento", "sin Bamboo": "sin Bamboo", "sin días para revisar": "sin días para revisar" };
+  "sin datos en Rendimiento": "sin datos en Rendimiento", "sin Bamboo": "sin Bamboo", "sin días para revisar": "sin días para revisar",
+  "su rol no registra horas en Rendimiento": "su rol no registra horas en Rendimiento", "sin horas registradas en el mes": "sin horas registradas en el mes",
+  "pocos días disponibles": "pocos días disponibles", "menos de 8 h registradas": "menos de 8 h registradas" };
 const notaTxt = (n) => {
   if (!n) return "";
   if (NOTA_SRV[n]) return t(NOTA_SRV[n]);
@@ -42,7 +46,7 @@ export const CHECKLIST = [
   ["mejorar", "Qué debe mejorar"],
   ["pendientes", "Los pendientes"],
 ];
-const TIPO_FUENTE = { kudo: "Kudo", incidencia: "Incidencia", nota: "Nota", tarea: "Tarea", qa: "QA" };
+const TIPO_FUENTE = { kudo: "Kudo", incidencia: "Incidencia", nota: "Nota", tarea: "Tarea", qa: "QA", rework: "Rework" };
 
 function Fuentes({ ids, fuentes }) {
   if (!ids?.length) return null;
@@ -128,11 +132,18 @@ export function PrepV2({ person, gen, onPrep }) {
         <span class="small muted">${[m.propio != null && t("Su promedio: {v}", { v: METRICA[m.clave].fmt(m.propio) }),
           m.ref != null && (m.ref_tipo === "meta" ? t("Esperado: {v}", { v: METRICA[m.clave].fmt(m.ref) }) : t("Rol: {v} (referencia)", { v: METRICA[m.clave].fmt(m.ref) })),
           notaTxt(m.nota)].filter(Boolean).join(" · ")}</span>
-        ${prep.ok && html`<span class="pv-ok" role="group" aria-label=${t("¿Estás de acuerdo?")}>
+        ${prep.ok && m.estado !== "sin_datos" && html`<span class="pv-ok" role="group" aria-label=${t("¿Estás de acuerdo?")}>
           <button class=${"mini" + (row.acuerdo_foto?.[m.clave] === true ? " on" : "")} onClick=${() => setAcuerdo(m.clave, true)} aria-pressed=${row.acuerdo_foto?.[m.clave] === true}>${t("De acuerdo")}</button>
           <button class=${"mini" + (row.acuerdo_foto?.[m.clave] === false ? " on" : "")} onClick=${() => setAcuerdo(m.clave, false)} aria-pressed=${row.acuerdo_foto?.[m.clave] === false}>${t("No")}</button></span>`}
       </div>`)}</div>
-      <p class="small muted">${t("El estado se compara con su propio promedio de los 3 meses anteriores; el rol es solo referencia. Horas de Bamboo: contra el 100 %.")}</p>`}
+      ${p.foto?.desglose && html`<p class="small pv-desglose">${t("Horas del mes: producción {p} h · soporte {s} h · reworks {r} h · disponibles {d} h", { p: nf(p.foto.desglose.produccion), s: nf(p.foto.desglose.soporte), r: nf(p.foto.desglose.rework), d: nf(p.foto.desglose.disponibles) })}</p>`}
+      ${p.foto?.bamboo && html`<p class=${"small pv-bamboo " + (p.foto.bamboo.faltan.length ? "falta" : "ok")}>${p.foto.bamboo.faltan.length
+        ? t(p.foto.bamboo.faltan.length === 1 ? "Bamboo: falta 1 día por registrar ({d})" : "Bamboo: faltan {n} días por registrar ({d})", { n: p.foto.bamboo.faltan.length, d: p.foto.bamboo.faltan.map((d) => fmtDate(d)).join(", ") })
+        : t("Bamboo: registro completo")}</p>`}
+      <p class="small muted">${metricas.some((m) => m.clave === "capacidad")
+        ? t("El estado se compara con su propio promedio de los 3 meses anteriores (hasta 10 % peor: bien; 10–25 %: atención; más: en riesgo); el rol es solo referencia. Capacidad: producción y soporte sobre sus horas disponibles (días hábiles × 8, sin feriados ni vacaciones); los reworks van aparte.")
+        : t("El estado se compara con su propio promedio de los 3 meses anteriores; el rol es solo referencia. Horas de Bamboo: contra el 100 %.")}
+        ${p.foto?.datos_hasta && p.foto.datos_hasta < p.generado ? " " + t("Datos de Rendimiento hasta {d}.", { d: fmtDate(p.foto.datos_hasta) }) : ""}</p>`}
     </section>
 
     <div class="pv-two">
@@ -167,7 +178,7 @@ export function PrepV2({ person, gen, onPrep }) {
     <section class="pv-check"><h3>${t("Checklist para la conversación")}</h3>
       ${!prep.ok && html`<p class="small muted">${t("Esta preparación no se pudo guardar: el checklist no queda registrado.")}</p>`}
       <ul>${CHECKLIST.map(([k, label]) => { const c = row.checklist?.[k] ?? {}; return html`<li key=${k}>
-        <label class="check"><input type="checkbox" checked=${!!c.ok} disabled=${!prep.ok} onChange=${(e) => setCheck(k, { ok: e.target.checked })} /> ${t(label)}${apoyo[k] ? html` <span class="small muted">(${apoyo[k]})</span>` : ""}</label>
+        <label class="check"><input type="checkbox" checked=${!!c.ok} disabled=${!prep.ok} onChange=${(e) => setCheck(k, { ok: e.target.checked })} /><span>${t(label)}${apoyo[k] ? html` <span class="small muted">(${apoyo[k]})</span>` : ""}</span></label>
         <input class="pv-nota" maxLength="200" value=${c.nota ?? ""} disabled=${!prep.ok} placeholder=${t("Nota corta")} onInput=${(e) => setCheck(k, { nota: e.target.value })} aria-label=${t(label)} />
       </li>`; })}</ul>
       <p class="small muted">${t("Solo lo ves tú. Se guarda solo y queda vinculado a la reunión cuando la guardas.")}</p>

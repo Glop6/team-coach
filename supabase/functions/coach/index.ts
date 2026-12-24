@@ -644,7 +644,8 @@ const SOBRIO = `ESTILO DE SALIDA (obligatorio): sobrio y al punto, para que un l
 //    Lo anterior (hasta 6 meses) entra solo como señal de repetición (misma categoría otra vez).
 //  · Foto del mes: la calcula el código (sin IA). Estado contra su propio promedio de los 3 meses
 //    anteriores; la mediana del rol (o la meta de perf.app_settings "metas_rol") es solo referencia.
-//    Horas de Bamboo: contra el 100 % esperado.
+//    Cambio 48b: capacidad = (producción + soporte) / horas disponibles; reworks aparte (% de sus horas);
+//    Bamboo solo como cumplimiento del registro (sin estado). Si el rol no registra horas, capacidad y rework sin estado.
 //  · La IA solo elige y redacta lo bueno, lo que debe mejorar, los temas recurrentes y las preguntas.
 //    Cada punto cita sus fuentes; el servidor descarta los que no tienen fuente válida y las fuentes
 //    ya usadas en otra sección (no inventa, no repite).
@@ -689,19 +690,40 @@ type Estado = "bien" | "atencion" | "riesgo" | "sin_datos";
 type Metrica = { clave: string; valor: number | null; propio: number | null; ref: number | null; ref_tipo: "mediana" | "meta" | null; estado: Estado; nota?: string };
 
 /** Foto del mes (sin IA). Se lee con la clave de servicio, pero solo devuelve números de la persona y una referencia agregada. */
+/** Estado contra su propio promedio (Cambio 48b): una sola regla para todos los indicadores.
+ *  "Peor" = cuánto empeoró respecto a su promedio: hasta 10 % bien, 10–25 % atención, más de 25 % en riesgo.
+ *  Porcentajes donde menos es mejor (bugs, rework): además tiene que subir al menos 2 puntos (atención) o 4 (riesgo). */
+function estadoVs(v: number, prop: number | null, menosEsMejor: boolean): { estado: Estado; nota?: string } {
+  if (prop == null) return { estado: "sin_datos", nota: "sin historial de 3 meses" };
+  if (!menosEsMejor) {
+    if (prop <= 0) return { estado: "sin_datos", nota: "sin historial de 3 meses" };
+    const peor = (prop - v) / prop;
+    return { estado: peor <= 0.10 ? "bien" : peor <= 0.25 ? "atencion" : "riesgo" };
+  }
+  const d = v - prop, peor = prop > 0 ? d / prop : (d > 0 ? Infinity : 0);
+  return { estado: d >= 4 && peor > 0.25 ? "riesgo" : d >= 2 && peor > 0.10 ? "atencion" : "bien" };
+}
+
+const H_DIA = 8;   // horas disponibles por día hábil (Cambio 48b)
+
 async function fotoMes(admin: DB, p: any, hoy: string) {
   const pf = (admin as any).schema("perf");
-  const mesHoy = hoy.slice(0, 7);
-  const parcial = diasHabiles(mesHoy, hoy) >= 5;          // con menos de 5 días hábiles se usa el mes anterior completo
+  // El período termina el último día con datos cargados en Rendimiento (si la última subida es vieja, no castiga)
+  const ultimo = await pf.from("records").select("event_date").not("event_date", "is", null).order("event_date", { ascending: false }).limit(1).maybeSingle()
+    .then((r: any) => (r.data?.event_date ? new Date(Date.parse(r.data.event_date) - 4 * 3600000).toISOString().slice(0, 10) : null), () => null);
+  const corte = ultimo && ultimo < hoy ? ultimo : hoy;
+  const mesHoy = corte.slice(0, 7);
+  const parcial = diasHabiles(mesHoy, corte) >= 5;          // con menos de 5 días hábiles se usa el mes anterior completo
   const mes = parcial ? mesHoy : mesMenos(mesHoy, 1);
-  const hastaMes = parcial ? hoy : finDeMes(mes);
+  const hastaMes = parcial ? corte : finDeMes(mes);
   const previos = [1, 2, 3].map((n) => mesMenos(mes, n));
   const desde = previos[2] + "-01";
   const finDe = (m: string) => (m === mes ? hastaMes : finDeMes(m));
+  const finBamboo = finDeMes(mes) < hoy ? finDeMes(mes) : hoy;
 
   const metricas: Metrica[] = [];
   const sinDatos = (clave: string, nota: string): Metrica => ({ clave, valor: null, propio: null, ref: null, ref_tipo: null, estado: "sin_datos", nota });
-  let equipo: string | null = null;
+  let equipo: string | null = null, desglose: any = null;
 
   // Personas de perf y de Team Coach (para bamboo_id y para saber quién está activo)
   const [pp, tc, cfg, metas] = await Promise.all([
@@ -714,11 +736,27 @@ async function fotoMes(admin: DB, p: any, hoy: string) {
   const bambooDe = new Map(tc.map((x: any) => [x.id, x.bamboo_id]));
   const activo = new Map(tc.map((x: any) => [x.id, x.status === "activo"]));
 
-  // Días con horas esperadas en Bamboo por persona y mes (denominador de casos/día y horas/día; sin Bamboo: lunes a viernes)
-  const dias = await todas(() => (admin as any).from("bamboo_days").select("bamboo_id,day,hours,expected,state").gte("day", desde).lte("day", hastaMes).order("bamboo_id").order("day")).catch(() => [] as any[]);
-  const diasLab = new Map<string, number>();
-  for (const d of dias) if (Number(d.expected) > 0) { const k = d.bamboo_id + "|" + d.day.slice(0, 7); diasLab.set(k, (diasLab.get(k) ?? 0) + 1); }
-  const diasDe = (tcPid: string, m: string) => diasLab.get(bambooDe.get(tcPid) + "|" + m) ?? diasHabiles(m, finDe(m));
+  // Horas disponibles = días hábiles × 8, menos feriados y vacaciones de Bamboo (medio día = 4 h).
+  // Bamboo ya descuenta feriado/PTO en "expected"; la fracción libre se toma contra su día normal.
+  const dias = await todas(() => (admin as any).from("bamboo_days").select("bamboo_id,day,hours,expected,state,holiday,pto,rest").gte("day", desde).lte("day", finBamboo > hastaMes ? finBamboo : hastaMes).order("bamboo_id").order("day")).catch(() => [] as any[]);
+  const diaDe = new Map<string, any>(dias.map((d: any) => [d.bamboo_id + "|" + d.day, d]));
+  const normal = new Map<string, number>();
+  for (const d of dias) if (!d.holiday && !d.pto && !d.rest && Number(d.expected) > 0) normal.set(d.bamboo_id, Math.max(normal.get(d.bamboo_id) ?? 0, Number(d.expected)));
+  const dispCache = new Map<string, number>();
+  const disponibles = (tcPid: string, m: string) => {
+    const bid = bambooDe.get(tcPid) ?? null, key = bid + "|" + m;
+    if (dispCache.has(key)) return dispCache.get(key)!;
+    let h = 0;
+    for (let d = m + "-01"; d <= finDe(m) && d.startsWith(m); d = sumarDias(d, 1)) {
+      const w = new Date(d + "T12:00:00Z").getUTCDay(); if (w === 0 || w === 6) continue;
+      const x = bid ? diaDe.get(bid + "|" + d) : null;
+      if (x?.rest) continue;
+      if (x && (x.holiday || x.pto)) { const n = normal.get(bid) || H_DIA; h += H_DIA * Math.min(1, Math.max(0, Number(x.expected) / n)); }
+      else h += H_DIA;
+    }
+    dispCache.set(key, h);
+    return h;
+  };
 
   if (yo) {
     equipo = equipoDe(cfg, yo.full_name);
@@ -726,69 +764,67 @@ async function fotoMes(admin: DB, p: any, hoy: string) {
       todas(() => pf.rpc("resumen_casos", { p_desde: desde }).order("person_id").order("mes").order("proyecto")),
       todas(() => pf.rpc("resumen_qa", { p_desde: desde }).order("person_id").order("mes")),
     ]);
-    const porPM = new Map<string, { casos: number; loe: number }>();
-    for (const r of cs) { const k = r.person_id + "|" + r.mes; const x = porPM.get(k) ?? { casos: 0, loe: 0 }; x.casos += Number(r.casos); x.loe += Number(r.loe_min); porPM.set(k, x); }
+    // Rendimiento: producción incluye otros proyectos; soporte = SS Support; rework = Reworks, SS RW y Re-check (regla de 27_perf_horas.sql)
+    const porPM = new Map<string, { casos: number; prod: number; sop: number; rw: number }>();
+    for (const r of cs) {
+      const k = r.person_id + "|" + r.mes, x = porPM.get(k) ?? { casos: 0, prod: 0, sop: 0, rw: 0 };
+      x.casos += Number(r.casos); x.prod += Number(r.loe_produccion ?? 0) / 60; x.sop += Number(r.loe_soporte ?? 0) / 60; x.rw += Number(r.loe_rework ?? 0) / 60;
+      porPM.set(k, x);
+    }
     const qaPM = new Map(qa.map((r: any) => [r.person_id + "|" + r.mes, r]));
     const val = (perfId: string, tcPid: string, m: string) => {
-      const c = porPM.get(perfId + "|" + m), dd = diasDe(tcPid, m), q: any = qaPM.get(perfId + "|" + m);
+      const c = porPM.get(perfId + "|" + m), disp = disponibles(tcPid, m), q: any = qaPM.get(perfId + "|" + m);
       const cerradas = q ? Number(q.total) - Number(q.en_progreso) : 0;
+      const total = c ? c.prod + c.sop + c.rw : 0;
       return {
-        casos_dia: c && dd >= 3 ? c.casos / dd : null,
-        horas_dia: c && dd >= 3 ? c.loe / 60 / dd : null,
+        casos_dia: c && disp >= 3 * H_DIA ? c.casos / (disp / H_DIA) : null,
+        capacidad: c && total > 0 && disp >= 3 * H_DIA ? (100 * (c.prod + c.sop)) / disp : null,
+        rework_pct: c && total >= H_DIA ? (100 * c.rw) / total : null,
         qa_bugs: q && cerradas >= 5 ? (100 * Number(q.errores)) / cerradas : null,
-        qa_cerradas: cerradas,
+        qa_cerradas: cerradas, horas: total, c, disp,
       };
     };
     const ahora = val(yo.id, p.id, mes);
     const hist = previos.map((m) => val(yo.id, p.id, m));
+    const pareja = pp.filter((x: any) => x.tc_person_id && activo.get(x.tc_person_id) && equipoDe(cfg, x.full_name) === equipo);
+    const pares = pareja.map((x: any) => val(x.id, x.tc_person_id, mes));
+    // ¿Su rol registra horas en Rendimiento? (alguien del mismo equipo con horas en los 4 meses)
+    const rolConHoras = [mes, ...previos].some((m) => pareja.some((x: any) => { const c = porPM.get(x.id + "|" + m); return c && c.prod + c.sop + c.rw > 0; }));
     // Referencia del rol: meta cargada o mediana del mismo mes entre las personas activas del mismo equipo
-    const pares = pp.filter((x: any) => x.tc_person_id && activo.get(x.tc_person_id) && equipoDe(cfg, x.full_name) === equipo)
-      .map((x: any) => val(x.id, x.tc_person_id, mes));
     const meta = metas?.[equipo] ?? null;
-    const ref = (k: "casos_dia" | "horas_dia" | "qa_bugs") => meta?.[k] != null ? { ref: Number(meta[k]), ref_tipo: "meta" as const }
-      : (() => { const vs = pares.map((x: any) => x[k]).filter((v: any) => v != null && (k === "qa_bugs" || v > 0));
+    type K = "casos_dia" | "capacidad" | "rework_pct" | "qa_bugs";
+    const ref = (k: K) => meta?.[k] != null ? { ref: Number(meta[k]), ref_tipo: "meta" as const }
+      : (() => { const vs = pares.map((x: any) => x[k]).filter((v: any) => v != null && (k === "qa_bugs" || k === "rework_pct" || v > 0));
           return vs.length >= 3 ? { ref: r1(mediana(vs)), ref_tipo: "mediana" as const } : { ref: null, ref_tipo: null }; })();   // con menos de 3 personas no hay referencia
+    const poner = (k: K, menosEsMejor: boolean, vacio: string, notaOk?: string) => {
+      const v = ahora[k];
+      if (v == null) { metricas.push({ ...sinDatos(k, vacio), ...ref(k) }); return; }
+      const { estado, nota } = estadoVs(v, promedio(hist.map((h) => h[k])), menosEsMejor);
+      metricas.push({ clave: k, valor: r1(v), propio: r1(promedio(hist.map((h) => h[k]))), ...ref(k), estado, nota: nota ?? notaOk });
+    };
 
-    for (const k of ["casos_dia", "horas_dia"] as const) {
-      const v = ahora[k], prop = promedio(hist.map((h) => h[k]));
-      if (v == null) { metricas.push({ ...sinDatos(k, "sin casos en el mes"), ...ref(k) }); continue; }
-      let estado: Estado = "sin_datos", nota: string | undefined;
-      if (prop == null || prop === 0) nota = "sin historial de 3 meses";
-      else { const x = v / prop; estado = x >= 0.9 ? "bien" : x >= 0.75 ? "atencion" : "riesgo"; }
-      metricas.push({ clave: k, valor: r1(v), propio: r1(prop), ...ref(k), estado, nota });
+    poner("casos_dia", false, "sin casos en el mes");
+    if (!rolConHoras) {
+      // Su rol no registra horas: capacidad y rework sin estado (y nunca van a "Lo que debe mejorar")
+      metricas.push(sinDatos("capacidad", "su rol no registra horas en Rendimiento"), sinDatos("rework_pct", "su rol no registra horas en Rendimiento"));
+    } else {
+      poner("capacidad", false, ahora.horas > 0 ? "pocos días disponibles" : "sin horas registradas en el mes");
+      poner("rework_pct", true, ahora.horas > 0 ? "menos de 8 h registradas" : "sin horas registradas en el mes");
+      const c = ahora.c;
+      desglose = { produccion: r1(c?.prod ?? 0), soporte: r1(c?.sop ?? 0), rework: r1(c?.rw ?? 0), disponibles: r1(ahora.disp) };
     }
-    {
-      const v = ahora.qa_bugs, prop = promedio(hist.map((h) => h.qa_bugs));
-      if (v == null) metricas.push({ ...sinDatos("qa_bugs", ahora.qa_cerradas ? `solo ${ahora.qa_cerradas} revisiones cerradas` : "sin revisiones de QA"), ...ref("qa_bugs") });
-      else {
-        let estado: Estado = "sin_datos", nota: string | undefined;
-        if (prop == null) nota = "sin historial de 3 meses";
-        else { const d = v - prop; estado = d <= 1 ? "bien" : d <= 3 ? "atencion" : "riesgo"; }
-        metricas.push({ clave: "qa_bugs", valor: r1(v), propio: r1(prop), ...ref("qa_bugs"), estado, nota: nota ?? `${ahora.qa_cerradas} revisiones` });
-      }
-    }
+    poner("qa_bugs", true, ahora.qa_cerradas ? `solo ${ahora.qa_cerradas} revisiones cerradas` : "sin revisiones de QA", `${ahora.qa_cerradas} revisiones`);
   } else {
-    for (const k of ["casos_dia", "horas_dia", "qa_bugs"]) metricas.push(sinDatos(k, "sin datos en Rendimiento"));
+    for (const k of ["casos_dia", "capacidad", "rework_pct", "qa_bugs"]) metricas.push(sinDatos(k, "sin datos en Rendimiento"));
   }
 
-  // Horas completas en Bamboo (contra el 100 % esperado)
-  const bid = p.bamboo_id;
-  const pct = (m: string) => {
-    const xs = dias.filter((d: any) => d.bamboo_id === bid && d.day.startsWith(m) && Number(d.expected) > 0 && d.state !== "en_plazo");
-    const esp = xs.reduce((a: number, d: any) => a + Number(d.expected), 0);
-    if (!esp) return null;
-    const cub = xs.reduce((a: number, d: any) => a + (d.state === "falta" ? 0 : d.state === "parcial" ? Math.min(Number(d.hours), Number(d.expected)) : Number(d.expected)), 0);
-    return { pct: (100 * cub) / esp, faltan: xs.filter((d: any) => d.state === "falta" || d.state === "parcial").map((d: any) => d.day) };
-  };
-  const b = bid ? pct(mes) : null;
-  if (!b) metricas.push(sinDatos("bamboo", bid ? "sin días para revisar" : "sin Bamboo"));
-  else {
-    const prop = promedio(previos.map((m) => pct(m)?.pct ?? null));
-    metricas.push({ clave: "bamboo", valor: Math.floor(b.pct), propio: r1(prop), ref: 100, ref_tipo: "meta",
-      estado: b.pct >= 98 ? "bien" : b.pct >= 90 ? "atencion" : "riesgo",
-      nota: b.faltan.length ? `faltan: ${b.faltan.map((d: string) => d.slice(8)).join(", ")}` : undefined });
+  // Bamboo: solo cumplimiento del registro (la gente pone 8 h siempre; no mide trabajo). Sin estado.
+  let bamboo: { faltan: string[] } | null = null;
+  if (p.bamboo_id) {
+    const xs = dias.filter((d: any) => d.bamboo_id === p.bamboo_id && d.day >= mes + "-01" && d.day <= finBamboo);
+    if (xs.length) bamboo = { faltan: xs.filter((d: any) => d.state === "falta" || d.state === "parcial").map((d: any) => d.day) };
   }
-  return { mes, parcial, hasta: hastaMes, equipo, metricas };
+  return { mes, parcial, hasta: hastaMes, datos_hasta: ultimo, equipo, metricas, desglose, bamboo };
 }
 
 /** Errores de QA (bugs) de la persona con su categoría. Misma regla que perf.clase_qa: Failed/Critical sin NA. */
@@ -886,7 +922,11 @@ async function prep(db: DB, admin: DB, personId: string, who: Who, lang?: string
   let nq = 0;
   for (const [c, xs] of porCat) if (xs.length >= 2) add("Q", ++nq, "qa", xs[xs.length - 1].dia, `Patrón de QA: ${xs.length} errores "${c}" (${xs.map((x) => fCorta(x.dia)).join(", ")})${xs.some((x) => x.critico) ? `; de ellos ${xs.filter((x) => x.critico).length} Critical` : ""}`);
 
+  // Reworks en alza (atención o en riesgo contra su promedio): fuente H para "Lo que debe mejorar"
   const fotoOk = !("error" in foto);
+  const rwM = fotoOk ? (foto as any).metricas.find((m: Metrica) => m.clave === "rework_pct") : null;
+  if (rwM && (rwM.estado === "atencion" || rwM.estado === "riesgo"))
+    add("H", 1, "rework", (foto as any).hasta, `Reworks en alza: ${(foto as any).desglose?.rework ?? "—"} h en el mes (${rwM.valor} % de sus horas; su promedio ${rwM.propio} %)`);
   const base = {
     v: 2, persona: p.full_name, generado: hoy,
     ventana: { desde, hasta: hoy, ultimo_1a1: ultimo?.meeting_date ?? null },
@@ -908,7 +948,7 @@ async function prep(db: DB, admin: DB, personId: string, who: Who, lang?: string
       properties: {
         bien: { type: "array", maxItems: 3, description: "2 o 3 cosas concretas que hizo bien en el período, para reconocerlas. Solo de kudos (K), notas positivas (N) o tareas cerradas (T).",
           items: item({ texto: { type: "string", description: "Máximo 20 palabras, concreto (qué y cuándo)" } }, ["texto"]) },
-        mejorar: { type: "array", maxItems: 3, description: "2 o 3 cosas a mejorar del período. De incidencias (I), notas (N), patrones de QA (Q) o tareas vencidas (V).",
+        mejorar: { type: "array", maxItems: 3, description: "2 o 3 cosas a mejorar del período. De incidencias (I), notas (N), patrones de QA (Q), tareas vencidas (V) o reworks (H). Si hay una fuente H, va siempre aquí.",
           items: item({ texto: { type: "string", description: "Máximo 20 palabras: qué pasó" }, accion: { type: "string", description: "Máximo 15 palabras: qué acordar" } }, ["texto", "accion"]) },
         recurrentes: { type: "array", maxItems: 3, description: "Temas que se repiten respecto al histórico. SOLO de señales R.",
           items: item({ tema: { type: "string", description: "Máximo 8 palabras" }, evidencia: { type: "string", description: "Máximo 15 palabras, con las fechas" } }, ["tema", "evidencia"]) },
@@ -917,7 +957,7 @@ async function prep(db: DB, admin: DB, personId: string, who: Who, lang?: string
       required: ["bien", "mejorar", "recurrentes", "preguntas"],
     },
   };
-  const fotoTxt = fotoOk ? (foto as any).metricas.map((m: Metrica) => `${m.clave}: ${m.valor ?? "—"} (su promedio ${m.propio ?? "—"}) → ${m.estado}`).join("; ") : "—";
+  const fotoTxt = fotoOk ? (foto as any).metricas.map((m: Metrica) => `${m.clave}: ${m.valor ?? "—"} (su promedio ${m.propio ?? "—"}) → ${m.estado === "sin_datos" ? "sin estado" : m.estado}`).join("; ") : "—";
   const user = `${langRule(lang)}
 Preparo un 1:1 con ${p.full_name}${p.is_lead ? " (lead de grupo)" : ""}. Rol: ${p.title ?? "—"}. Hoy es ${hoy}.
 Período: desde ${desde}${ultimo ? " (último 1:1)" : " (últimos 30 días; no hubo 1:1)"}.
@@ -945,14 +985,21 @@ REGLAS:
 
   // 6) Validación: fuentes válidas, sin repetir entre secciones, y topes
   const usadas = new Set<string>();
-  const permitido = { bien: /^[KNT]\d+$/, mejorar: /^[INQV]\d+$/, recurrentes: /^R\d+$/ } as const;
+  const permitido = { bien: /^[KNT]\d+$/, mejorar: /^[INQVH]\d+$/, recurrentes: /^R\d+$/ } as const;
   const limpiar = (xs: any, sec: keyof typeof permitido) => (Array.isArray(xs) ? xs : []).map((x: any) => {
     const fs = (Array.isArray(x?.fuentes) ? x.fuentes : []).map(String).filter((f: string) => permitido[sec].test(f) && fuentes[f] && !usadas.has(f));
     if (!fs.length) return null;
     fs.forEach((f: string) => usadas.add(f));
     return { ...x, fuentes: fs };
   }).filter(Boolean).slice(0, 3);
-  const bien = limpiar(out.bien, "bien"), mejorar = limpiar(out.mejorar, "mejorar"), recurrentes = limpiar(out.recurrentes, "recurrentes")
+  const bien = limpiar(out.bien, "bien"), mejorar = limpiar(out.mejorar, "mejorar");
+  // Los reworks en alza salen siempre en "mejorar" (si la IA no los puso, los agrega el servidor)
+  if (fuentes.H1 && !usadas.has("H1")) {
+    mejorar.unshift({ texto: `Rework went up: ${rwM.valor}% of their hours this month (own average ${rwM.propio}%).`, accion: "Review the rework cases together to find the common cause.", fuentes: ["H1"] });
+    usadas.add("H1");
+    if (mejorar.length > 3) mejorar.pop().fuentes.forEach((f: string) => usadas.delete(f));
+  }
+  const recurrentes = limpiar(out.recurrentes, "recurrentes")
     .map((x: any) => ({ ...x, categoria: fuentes[x.fuentes[0]]?.txt ?? null, tipo: fuentes[x.fuentes[0]]?.tipo ?? null }));
   const preguntas = (Array.isArray(out.preguntas) ? out.preguntas : []).map(String).filter((q: string) => q.trim()).slice(0, 3);
   const citadas = Object.fromEntries([...usadas].map((f) => [f, fuentes[f]]));
