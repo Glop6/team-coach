@@ -33,6 +33,16 @@ export function createApi() {
       if (error) throw new Error(error.message);
       await sb.rpc("password_changed");
     },
+    // Cambio 49: fotos de Bamboo (bucket privado "fotos"). Devuelve { bamboo_id: URL firmada por 12 h }.
+    // Sin el SQL 33 o sin fotos, devuelve {} y se siguen viendo las iniciales.
+    async photoUrls(ids) {
+      if (!ids.length) return {};
+      const { data, error } = await sb.storage.from("fotos").createSignedUrls(ids.map((id) => `${id}.jpg`), 12 * 3600);
+      if (error) return {};
+      const out = {};
+      for (const r of data ?? []) if (r.signedUrl && !r.error && r.path) out[r.path.replace(/\.jpg$/, "")] = r.signedUrl;
+      return out;
+    },
     async markSeen(kind) {
       const { data: u } = await sb.auth.getUser();
       if (!u?.user) return;
