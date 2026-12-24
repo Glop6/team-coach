@@ -66,7 +66,7 @@ const langRule = (_lang?: string) =>
 
 // ---------------------------------------------------------------------
 // meta (opcional, Cambio 44): recibe el uso de tokens de la llamada, para registrar el gasto.
-async function callClaude(system: string, user: string, tool: Record<string, unknown>, maxTokens = 8000, model = MODEL, meta?: { usage?: any }) {
+async function callClaude(system: string, user: string, tool: Record<string, unknown>, maxTokens = 8000, model = MODEL, meta?: { usage?: any; sinPensar?: boolean }) {
   const key = Deno.env.get("ANTHROPIC_API_KEY");
   if (!key) throw new Error("Falta el secreto ANTHROPIC_API_KEY en Supabase (Edge Functions → Secrets).");
   const r = await fetch(Deno.env.get("ANTHROPIC_URL") || "https://api.anthropic.com/v1/messages", {   // ANTHROPIC_URL: solo para pruebas locales
@@ -79,6 +79,9 @@ async function callClaude(system: string, user: string, tool: Record<string, unk
       tools: [tool],
       tool_choice: { type: "auto" },
       messages: [{ role: "user", content: user }],
+      // Cambio 48: sin razonamiento previo cuando la tarea es solo ordenar datos ya preparados (ahorra tokens).
+      // Sonnet 5.5 lo apaga con "between_tools"; otros modelos, con esfuerzo bajo.
+      ...(meta?.sinPensar ? (/^claude-sonnet-5-5/.test(model) ? { thinking: { type: "between_tools" } } : { output_config: { effort: "low" } }) : {}),
     }),
   });
   const data = await r.json();
@@ -233,7 +236,7 @@ async function topeIA(admin: DB, who: Who, peor: number): Promise<string | null>
 
 // Cambio 44b: llamada a la IA con los topes de gasto (antes) y el registro en perf.ai_usage (después, aunque falle el formato).
 // La usan analyze, prep, recommend y translate.
-async function claudeConTope(admin: DB, who: Who, feature: string, system: string, user: string, tool: Record<string, unknown>, maxTokens: number, model = MODEL, meta: { usage?: any } = {}) {
+async function claudeConTope(admin: DB, who: Who, feature: string, system: string, user: string, tool: Record<string, unknown>, maxTokens: number, model = MODEL, meta: { usage?: any; sinPensar?: boolean } = {}) {
   const peor = costo(model, Math.ceil((system.length + user.length + JSON.stringify(tool).length) / 3), maxTokens);
   const perfPid = await topeIA(admin, who, peor);
   try {
@@ -881,7 +884,7 @@ async function prep(db: DB, admin: DB, personId: string, who: Who, lang?: string
   const porCat = new Map<string, any[]>();
   qaV.forEach((x) => { const c = x.categoria ?? "sin categoría"; porCat.set(c, [...(porCat.get(c) ?? []), x]); });
   let nq = 0;
-  for (const [c, xs] of porCat) if (xs.length >= 2) add("Q", ++nq, "qa", xs[xs.length - 1].dia, `Patrón de QA: ${xs.length} errores "${c}" (${xs.map((x) => fCorta(x.dia)).join(", ")})${xs.some((x) => x.critico) ? ", con Critical" : ""}`);
+  for (const [c, xs] of porCat) if (xs.length >= 2) add("Q", ++nq, "qa", xs[xs.length - 1].dia, `Patrón de QA: ${xs.length} errores "${c}" (${xs.map((x) => fCorta(x.dia)).join(", ")})${xs.some((x) => x.critico) ? `; de ellos ${xs.filter((x) => x.critico).length} Critical` : ""}`);
 
   const fotoOk = !("error" in foto);
   const base = {
@@ -927,7 +930,7 @@ ${rep.map((r) => `${r.id} ${r.txt}`).join("\n") || "—"}
 
 MARCAS PREVIAS DEL LÍDER SOBRE TEMAS RECURRENTES:
 ${(marcas.data ?? []).map((m: any) => `- "${m.tema}" → ${m.estado} (${m.created_at.slice(0, 10)})`).join("\n") || "—"}
-(Si un tema marcado "resuelto" vuelve a aparecer en las señales, dilo en la evidencia.)
+(Si un tema marcado "resuelto" tiene un hecho con fecha POSTERIOR a esa marca, dilo en la evidencia. Si todos sus hechos son anteriores a la marca, no digas que volvió.)
 
 FOTO DEL MES (ya se muestra con números; NO repitas estas cifras, úsala solo como contexto de las preguntas):
 ${fotoTxt}
@@ -938,7 +941,7 @@ REGLAS:
 - No repitas: cada fuente se usa en una sola sección y un solo punto.
 - "bien" va primero y es reconocimiento concreto. "mejorar" se plantea como oportunidad con una acción clara, nunca como castigo.
 - Enfocado en el presente: nada de metas lejanas.`;
-  const out = await claudeConTope(admin, who, "coach_prep", COACH_STYLE, user, tool, 1500);
+  const out = await claudeConTope(admin, who, "coach_prep", COACH_STYLE, user, tool, 2000, MODEL, { sinPensar: true });
 
   // 6) Validación: fuentes válidas, sin repetir entre secciones, y topes
   const usadas = new Set<string>();
