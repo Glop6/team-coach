@@ -175,7 +175,13 @@ const isActive = (p) => p.status === "activo" || p.status === "pausado";
 // ---------------------------------------------------------------------
 export function Avatar({ person, group, size = "md" }) {
   const color = group?.color ?? "#64748b";
-  return html`<span class=${"avatar " + size} style=${`--c:${color}`} aria-hidden="true">${initials(person?.full_name)}</span>`;
+  // Cambio 49: foto de Bamboo si la hay; si no (o si no carga), la inicial de siempre
+  const src = useContext(Ctx)?.fotoDe?.(person) ?? null;
+  const [fallo, setFallo] = useState(null);
+  const foto = src && fallo !== src;
+  return html`<span class=${"avatar " + size + (foto ? " con-foto" : "")} style=${`--c:${color}`} aria-hidden="true">${foto
+    ? html`<img src=${src} alt="" loading="lazy" decoding="async" onError=${() => setFallo(src)} />`
+    : initials(person?.full_name)}</span>`;
 }
 
 export function PersonLink({ id }) {
@@ -2272,6 +2278,21 @@ function Shell({ api, session, onLang }) {
     if (!api.loadPerf) { setPerf({ available: false, error: "demo" }); return; }
     api.loadPerf(rangoPerf()).then(setPerf);
   }, [!!data, meRole]);
+  // Cambio 49: fotos de Bamboo. URLs firmadas (solo con sesión); se piden de nuevo si cambia la gente o cada 6 h.
+  const [fotos, setFotos] = useState({});
+  const fotosPedidas = useRef({ clave: "", t: 0 });
+  useEffect(() => {
+    if (!data || !api.photoUrls) return;
+    const ids = [...new Set([...data.people.map((p) => p.bamboo_id), ...(bamboo?.employees ?? []).map((e) => e.bamboo_id)].filter(Boolean).map(String))].sort();
+    const clave = ids.join(",");
+    if (clave === fotosPedidas.current.clave && Date.now() - fotosPedidas.current.t < 6 * 3600000) return;
+    fotosPedidas.current = { clave, t: Date.now() };
+    api.photoUrls(ids).then(setFotos, () => {});
+  }, [data, bamboo]);
+  const fotoDe = useMemo(() => {
+    const porNombre = new Map((data?.people ?? []).filter((p) => p.bamboo_id).map((p) => [String(p.full_name ?? "").trim().toLowerCase(), String(p.bamboo_id)]));
+    return (p) => { if (!p) return null; const b = p.bamboo_id ?? porNombre.get(String(p.full_name ?? "").trim().toLowerCase()); return b ? fotos[b] ?? null : null; };
+  }, [fotos, data]);
   useEffect(() => setMenu(false), [route.page, route.id]);
   const idx = useMemo(() => (data ? buildIdx(data) : null), [data]);
   const me = data?.profiles.find((p) => p.id === session.user.id);
@@ -2304,7 +2325,7 @@ function Shell({ api, session, onLang }) {
     api.markSeen(kind).catch(() => {});
   };
   setTxApi(api);
-  const ctx = { api, data, reload, idx, me: profile, isAdmin, isMember, session, reviewsPending, bamboo, reloadBamboo, perf, seen: seenRows, markSeen, alCompletar: setHecha };
+  const ctx = { api, data, reload, idx, me: profile, isAdmin, isMember, session, reviewsPending, bamboo, reloadBamboo, perf, seen: seenRows, markSeen, alCompletar: setHecha, fotoDe };
   const conRendimiento = hayRendimiento(ctx);
   const incNuevas = data.incidents_error ? 0 : nuevas(ctx).length;
   const setLang = async (l) => { onLang(l); try { await api.rpc("set_lang", { l }); } catch (_) {} };

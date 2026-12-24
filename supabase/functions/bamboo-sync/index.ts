@@ -3,6 +3,7 @@
 //  Trae de BambooHR (solo lectura) las horas, goals, training y vacaciones de la gente
 //  que está debajo de Gus en Bamboo, las evalúa con las mismas reglas que Bamboo Check
 //  y las guarda en las tablas bamboo_* (cada líder ve solo su cadena, por RLS).
+//  Cambio 49: copia también la foto de cada persona al bucket PRIVADO "fotos" (33_fotos_bamboo.sql).
 //
 //  Quién puede llamarla:
 //    · Gus (admin) desde el botón "Actualizar desde Bamboo" de la app.
@@ -619,7 +620,7 @@ export function enlazar(personas: any[], bamboo: { id: string; nombre: string; e
 export function bambooClient(key: string, subdominio: string, fetcher: typeof fetch = fetch) {
   const base = `https://api.bamboohr.com/api/gateway.php/${subdominio}/v1`;
   const auth = "Basic " + btoa(`${key}:x`);
-  return async (metodo: string, ruta: string, cuerpo?: unknown) => {
+  const llamar = async (metodo: string, ruta: string, cuerpo?: unknown) => {
     for (let intento = 0; ; intento++) {
       const r = await fetcher(base + ruta, {
         method: metodo,
@@ -632,6 +633,19 @@ export function bambooClient(key: string, subdominio: string, fetcher: typeof fe
       return txt.trim() ? JSON.parse(txt) : null;
     }
   };
+  // Cambio 49: foto de la persona (binaria, con la misma API key). null si no tiene foto.
+  const foto = async (id: string): Promise<{ bytes: Uint8Array; tipo: string } | null> => {
+    for (let intento = 0; ; intento++) {
+      const r = await fetcher(`${base}/employees/${id}/photo/small`, { headers: { Authorization: auth } });
+      if ((r.status === 429 || r.status === 503) && intento < 3) { await new Promise((ok) => setTimeout(ok, 1500 * (intento + 1))); continue; }
+      if (r.status === 404) { await r.body?.cancel(); return null; }
+      if (r.status >= 400) throw new Error(`HTTP ${r.status} en /employees/${id}/photo`);
+      const tipo = r.headers.get("content-type") ?? "image/jpeg";
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      return bytes.length && tipo.startsWith("image/") ? { bytes, tipo } : null;
+    }
+  };
+  return Object.assign(llamar, { foto });
 }
 type Api = ReturnType<typeof bambooClient>;
 
@@ -659,8 +673,8 @@ async function empleados(api: Api) {
   return [...res.values()].filter((v) => !(v instanceof Error));
 }
 
-async function sha256(s: string) {
-  const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+async function sha256(s: string | Uint8Array) {
+  const b = await crypto.subtle.digest("SHA-256", typeof s === "string" ? new TextEncoder().encode(s) : s);
   return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
@@ -755,6 +769,34 @@ export async function cargarReglas(db: any): Promise<Rules> {
     horaLimite: Number(c.deadline_hour ?? 8),
     tz: Number(c.timezone_offset ?? -4),
   };
+}
+
+/** Cambio 49: copia la foto de Bamboo de cada persona al bucket privado "fotos" (<bamboo_id>.jpg).
+ *  Se revisa como mucho una vez al día por persona y solo se sube si cambió (hash). Sin el SQL 33, solo avisa. */
+const FOTO_CADA_MS = 20 * 3600000;
+async function sincronizarFotos(db: any, api: Api, ids: string[], avisos: string[]) {
+  if (!api.foto) return 0;
+  const { data, error } = await db.from("bamboo_employees").select("bamboo_id,photo_hash,photo_checked_at").in("bamboo_id", ids);
+  if (error) { avisos.push("Fotos: falta correr 33_fotos_bamboo.sql"); return 0; }
+  const prev = new Map<string, any>((data ?? []).map((r: any) => [r.bamboo_id, r]));
+  const toca = ids.filter((id) => { const c = prev.get(id)?.photo_checked_at; return !c || Date.now() - Date.parse(c) > FOTO_CADA_MS; });
+  let subidas = 0;
+  const res = await enParalelo(toca, async (id) => {
+    const f = await api.foto(id);
+    const hash = f ? await sha256(f.bytes) : null;
+    if (hash !== (prev.get(id)?.photo_hash ?? null)) {
+      const bucket = db.storage.from("fotos");
+      const { error: e } = f ? await bucket.upload(`${id}.jpg`, f.bytes, { contentType: f.tipo, upsert: true, cacheControl: "86400" })
+        : await bucket.remove([`${id}.jpg`]);
+      if (e) throw new Error(e.message);
+      if (f) subidas++;
+    }
+    const { error: e2 } = await db.from("bamboo_employees").update({ photo_hash: hash, photo_checked_at: new Date().toISOString() }).eq("bamboo_id", id);
+    if (e2) throw new Error(e2.message);
+  }, 4);
+  const err = [...res.values()].filter((v) => v instanceof Error) as Error[];
+  if (err.length) avisos.push(`Fotos: no se pudo copiar ${err.length} de ${res.size} (${/40[13]/.test(err[0].message) ? "sin permiso en BambooHR" : err[0].message})`);
+  return subidas;
 }
 
 async function porLotes(rows: any[], n: number, fn: (lote: any[]) => Promise<{ error: any }>) {
@@ -854,6 +896,9 @@ export async function sincronizar(db: any, api: Api, opts: { aiKey?: string; aiM
   const { data: viejosEmp } = await db.from("bamboo_employees").select("bamboo_id");
   const fuera = (viejosEmp ?? []).map((r: any) => r.bamboo_id).filter((b: string) => !enAlcance.includes(b));
   if (fuera.length) await db.from("bamboo_employees").delete().in("bamboo_id", fuera);
+  if (fuera.length) await db.storage.from("fotos").remove(fuera.map((b: string) => `${b}.jpg`)).catch(() => {});
+  let fotos = 0;
+  try { fotos = await sincronizarFotos(db, api, enAlcance, avisos); } catch (e) { avisos.push(`Fotos: ${(e as Error).message}`); }
 
   // Días: conserva cómo estaba un día con alerta si luego cambió ("antes")
   const previos = new Map<string, any>();
@@ -926,7 +971,7 @@ export async function sincronizar(db: any, api: Api, opts: { aiKey?: string; aiM
   const conAlertasMes = pendientesEn((d) => d.startsWith(mesRef));
   return {
     personas: ids.length, dias: dayRows.length, desde: ini, hasta: fin, semana: lunes, con_alertas: conAlertas, con_alertas_mes: conAlertasMes, ia: iaEstado,
-    incidencias, avisos, enlaces: reporte, segundos: Math.round((Date.now() - t0) / 100) / 10,
+    incidencias, fotos, avisos, enlaces: reporte, segundos: Math.round((Date.now() - t0) / 100) / 10,
   };
 }
 
