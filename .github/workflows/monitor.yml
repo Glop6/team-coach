@@ -1,0 +1,43 @@
+# Cambio 43: monitoreo diario de Team Coach, sin depender de ninguna computadora.
+# - Mantiene activo el proyecto de Supabase (plan gratis: se pausa tras ~7 días sin consultas).
+# - Revisa que la página responda, que sin sesión no se reciba ningún dato y que Bamboo se actualice.
+# - Si algo está mal, la corrida falla y GitHub avisa por correo a quien la activó.
+# Usa solo la clave pública de src/config.js: no hay secretos en este flujo.
+name: Monitoreo diario
+
+on:
+  schedule:
+    - cron: "0 13 * * *"   # 9:00 en Bolivia, todos los días
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  actions: write   # solo para el paso "mantener activo este flujo"
+
+concurrency:
+  group: monitoreo
+  cancel-in-progress: false
+
+jobs:
+  revisar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts/monitor.mjs
+            src/config.js
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Revisar Team Coach
+        run: node scripts/monitor.mjs
+      # GitHub apaga los flujos programados de un repo público tras 60 días sin actividad en el repo.
+      # Volver a activarlo cada día evita que el monitoreo se detenga en silencio.
+      - name: Mantener activo este flujo
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/monitor.yml/enable"
