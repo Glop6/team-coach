@@ -23,6 +23,13 @@ const REGLAS = [
   [/^La ciudad "(.+)" no tiene feriado cargado para este país\.$/, (_, c) => `The city "${c}" has no holiday loaded for this country.`],
   [/^El (\d{4}-\d{2}-\d{2}) no es feriado en el país de esta persona\.$/, (_, d) => `${d} is not a holiday in this person's country.`],
   [/^No encontré a "(.+)" en los datos de Bamboo\..*$/, (_, n) => `Couldn't find "${n}" in the Bamboo data. Update from Bamboo and check how the name is spelled.`],
+  // Cambio 47: asignaciones temporales
+  [/^Para (.+) hay que escribir el caso o la tarea\.$/, (_, p) => `For ${p} you need to enter the case or task.`],
+  [/^Para (.+) el detalle debe incluir el número de caso\.$/, (_, p) => `For ${p} the detail must include the case number.`],
+  [/^El proyecto "(.+)" no está en la lista\.$/, (_, p) => `The project "${p}" is not on the list.`],
+  [/^Elige a qué hora vas a trabajar en esta asignación\.$/, () => "Choose what time you'll work on this assignment."],
+  [/^El horario no es válido: usa medias horas y bloques que no se superpongan\.$/, () => "The schedule isn't valid: use half hours and blocks that don't overlap."],
+  [/^Esta asignación no se puede cambiar\.$/, () => "This assignment can't be changed."],
   [/^Acción desconocida: (.*)$/, (_, a) => `Unknown action: ${a}`],
   [/^La contraseña no funciona al entrar: (.*)$/, (_, e) => `The password doesn't work to sign in: ${e}`],
   [/^Se creó el usuario, pero la contraseña no funciona al entrar: (.*)\. Usa "Nueva contraseña"\.$/, (_, e) => `The user was created, but the password doesn't work to sign in: ${e}. Use "New password".`],
