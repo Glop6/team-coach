@@ -5,6 +5,7 @@
 //                   Cambio 44: modos 1:1 / grupal, máximo 5 tareas, aprende del líder (ai_feedback)
 //                   y respeta los topes de gasto de perf.app_settings.ai_limits (registra en perf.ai_usage)
 //                   Cambio 44b: prep, recommend y translate usan los mismos topes (claudeConTope)
+//                   Cambio 50: ideas e idea_solutions también
 //                   Cambio 45: regla de nombres (otros grupos e invitados) y aviso de transcript equivocado
 //                   Cambio 46: owner de otro grupo = esa persona; aviso también si la mayoría que habla no es del equipo
 //    prep           (admin / lead) → prepara la próxima reunión con alguien
@@ -235,7 +236,7 @@ async function topeIA(admin: DB, who: Who, peor: number): Promise<string | null>
 }
 
 // Cambio 44b: llamada a la IA con los topes de gasto (antes) y el registro en perf.ai_usage (después, aunque falle el formato).
-// La usan analyze, prep, recommend y translate.
+// La usan todas las acciones con IA (Cambio 50: también ideas e idea_solutions). callClaude no se llama desde ningún otro lado.
 async function claudeConTope(admin: DB, who: Who, feature: string, system: string, user: string, tool: Record<string, unknown>, maxTokens: number, model = MODEL, meta: { usage?: any; sinPensar?: boolean } = {}) {
   const peor = costo(model, Math.ceil((system.length + user.length + JSON.stringify(tool).length) / 3), maxTokens);
   const perfPid = await topeIA(admin, who, peor);
@@ -1008,7 +1009,7 @@ REGLAS:
 }
 
 // ---------------------------------------------------------------------
-async function ideas(db: DB, personId: string, focus?: string, lang?: string) {
+async function ideas(db: DB, admin: DB, personId: string, who: Who, focus?: string, lang?: string) {
   const { data: p } = await db.from("people").select("*").eq("id", personId).single();
   if (!p) throw new Error("Persona no encontrada.");
   const ctx = await personContext(db, [p.id], { insights: 15 });
@@ -1033,7 +1034,7 @@ DESEMPEÑO (Bamboo e incidencias):
 ${(await bambooContext(db, p)) || "—"}
 
 ${SOBRIO}`;
-  const out = await callClaude(COACH_STYLE, user, tool, 3000);
+  const out = await claudeConTope(admin, who, "coach_ideas", COACH_STYLE, user, tool, 3000);
   const rows = (out.suggestions ?? []).map((s: any) => ({
     person_id: p.id, title: s.title, why: s.why, how: s.how, category: s.category, resources: s.resources ?? null,
     source: "ia", status: "propuesta",
@@ -1082,7 +1083,7 @@ ${String(m.transcript ?? "").slice(0, 80000)}
 }
 
 // ---------------------------------------------------------------------
-async function ideaSolutions(db: DB, admin: DB, ideaId: string, lang?: string) {
+async function ideaSolutions(db: DB, admin: DB, ideaId: string, who: Who, lang?: string) {
   const { data: idea } = await db.from("ideas").select("*").eq("id", ideaId).single();
   if (!idea) throw new Error("Idea no encontrada.");
   const { data: others } = await db.from("ideas").select("title,status,kind").neq("id", ideaId).limit(40);
@@ -1125,7 +1126,7 @@ ${idea.raised_by ? `Lo planteó: ${idea.raised_by}` : ""}
 Otras ideas del banco: ${(others ?? []).map((o: any) => `${o.title} [${o.status}]`).join("; ") || "—"}
 
 Propón soluciones prácticas y realistas (herramientas, automatizaciones, cambios de proceso, atajos). Si mencionas una herramienta, di para qué sirve.`;
-  const out = await callClaude(COACH_STYLE, user, tool, 3000);
+  const out = await claudeConTope(admin, who, "coach_idea_solutions", COACH_STYLE, user, tool, 3000);
   const { error } = await admin.from("ideas").update({ ai_solutions: out, status: idea.status === "nueva" ? "en análisis" : idea.status }).eq("id", idea.id);
   if (error) throw new Error(error.message);
   return { solutions: out };
@@ -1304,14 +1305,14 @@ Deno.serve(async (req) => {
       return json({ ...r, generation: await guardarIA(admin, who, body.person_id, "prep", r.prep, body.lang) });
     }
     if (action === "analyze") return json(await analyze(db, admin, body.meeting_id, who));
-    if (action === "idea_solutions") return json(await ideaSolutions(db, admin, body.idea_id, body.lang));
+    if (action === "idea_solutions") return json(await ideaSolutions(db, admin, body.idea_id, who, body.lang));
     if (action === "recommend") return json(await recommend(db, admin, body.meeting_id, who));
     if (action === "notify") return json(await notify(admin, body.review_id, user.id));
 
     if (!isAdmin) return json({ error: "Solo Gus (admin) puede usar esta acción." }, 403);
 
     if (action === "ideas") {
-      const r = await ideas(db, body.person_id, body.focus, body.lang);
+      const r = await ideas(db, admin, body.person_id, who, body.focus, body.lang);
       await guardarIA(admin, who, body.person_id, "ideas", { focus: body.focus ?? null, titles: r.titles }, body.lang);
       return json(r);
     }
