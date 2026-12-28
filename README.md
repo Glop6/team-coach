@@ -49,6 +49,7 @@ Este repo es público: aquí no van nombres, correos ni datos del equipo. Esos d
    | `24_perf_entregables.sql` | 35 · Deliverables Used de Copywriters por mes | 2026-11-05 |
    | `25_bamboo_fin_semana.sql` (antes de publicar `bamboo-sync`) | 36 · semana de Bamboo por persona | 2026-11-05 |
    | `26_perf_deshacer_seguro.sql` (antes de publicar el dashboard) | 37 · subidas sin duplicados y "Deshacer" sin borrar el historial | pendiente |
+   | `35_personas_bamboo.sql` (después del 34 y antes de publicar `bamboo-sync`) | 52 · personas nuevas y bajas desde Bamboo | pendiente |
 
 3. **Exponer el esquema `perf`** en la API (Settings → API → Exposed schemas).
 4. **Cargar los datos del dashboard** en `perf`: `supabase/carga/LEEME.md`. Los ajustes con nombres del equipo (`app_settings.team_config`) están en un SQL privado.

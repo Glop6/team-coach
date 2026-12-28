@@ -1018,3 +1018,15 @@ details.omitted ul { margin: 0.4rem 0 0; padding-left: 1.1rem; }
 .pv-estilos { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; }
 @media (max-width: 640px) { .pv-check li { grid-template-columns: 1fr; } }
 .pv-check label.check { display: flex; align-items: flex-start; gap: 0.4rem; } .pv-check label.check input { flex: none; margin-top: 0.2rem; }
+
+/* Cambio 52: personas nuevas y salidas de Bamboo */
+.nov-panel h2 + .asig-list { margin-top: 0.5rem; }
+.nov-salidas { margin-bottom: 1.2rem; }
+.nov-panel details { margin-top: 0.6rem; }
+.nov-row { align-items: flex-end; }
+.nov-row > .grow { flex-basis: 100%; }
+.nov-campos { flex: 1 1 24rem; gap: 0.5rem; }
+.nov-campos label { flex: 1 1 8rem; min-width: 0; font-size: 0.8rem; }
+.nov-campos select, .nov-campos input { width: 100%; }
+.nov-lider { flex: 1 1 8rem; align-self: center; }
+.nov-acc { align-items: center; gap: 0.6rem; }

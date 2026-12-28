@@ -30,6 +30,15 @@ const REGLAS = [
   [/^Elige a qué hora vas a trabajar en esta asignación\.$/, () => "Choose what time you'll work on this assignment."],
   [/^El horario no es válido: usa medias horas y bloques que no se superpongan\.$/, () => "The schedule isn't valid: use half hours and blocks that don't overlap."],
   [/^Esta asignación no se puede cambiar\.$/, () => "This assignment can't be changed."],
+  // Cambio 52: personas desde Bamboo
+  [/^Esta persona de Bamboo ya está vinculada a "(.+)"\.$/, (_, n) => `This Bamboo person is already linked to "${n}".`],
+  [/^Ya existe "(.+)" en Team Coach\. Usa "Vincular a alguien que ya existe"\.$/, (_, n) => `"${n}" already exists in Team Coach. Use "Link to someone who already exists".`],
+  [/^Ya hay otra persona llamada "(.+)"\. Agrégala.*$/, (_, n) => `There is already another person named "${n}". Add them from Access with a different name and pick their Bamboo record.`],
+  [/^Personas: falta correr (.+)$/, (_, f) => `People: ${f} hasn't been run yet`],
+  [/^Personas: no se pudo consultar a (\d+) que ya no aparecen; se reintenta en la próxima$/, (_, n) => `People: couldn't check ${n} who no longer appear; will retry on the next update`],
+  [/^Personas: faltan (\d+) de golpe en Bamboo; no se inactivó a nadie\. Revísalas en Equipo$/, (_, n) => `People: ${n} went missing from Bamboo at once; nobody was set to inactive. Review them in Team`],
+  [/duplicate key value violates unique constraint "people_full_name_key"/, () => "Someone with that name already exists in Team Coach."],
+  [/duplicate key value violates unique constraint "people_email_key"/, () => "Someone with that email already exists in Team Coach."],
   [/^Acción desconocida: (.*)$/, (_, a) => `Unknown action: ${a}`],
   [/^La contraseña no funciona al entrar: (.*)$/, (_, e) => `The password doesn't work to sign in: ${e}`],
   [/^Se creó el usuario, pero la contraseña no funciona al entrar: (.*)\. Usa "Nueva contraseña"\.$/, (_, e) => `The user was created, but the password doesn't work to sign in: ${e}. Use "New password".`],
@@ -120,6 +129,10 @@ const EXACTAS = {
   "No puedes desactivar tu propio acceso.": "You can't disable your own access.",
   "Usuario no encontrado.": "User not found.",
   "No se puede desactivar a un admin.": "An admin can't be disabled.",
+  "Esta persona ya no está en los datos de Bamboo. Actualiza desde Bamboo.": "This person is no longer in the Bamboo data. Update from Bamboo.",
+  "Esa ficha ya está vinculada a otra persona de Bamboo.": "That person is already linked to someone else in Bamboo.",
+  "Para que sea líder hay que elegir un grupo.": "To make them a lead, choose a group.",
+  "Esta novedad ya no existe. Recarga la página.": "This item no longer exists. Reload the page.",
   "Tu acceso está desactivado.": "Your access is disabled.",
 };
 

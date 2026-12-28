@@ -67,6 +67,8 @@ export function createApi() {
       { const desde = new Date(Date.now() - 90 * 86400000).toISOString();
         const { data: fb, error: fe } = await sb.from("ai_feedback").select("*").gte("created_at", desde).order("created_at", { ascending: false }).limit(5000);
         out.ai_feedback = fe ? [] : fb ?? []; }
+      // Cambio 52: personas nuevas o que salieron de Bamboo (solo el admin recibe filas). Sin el SQL 35, queda vacío.
+      { const { data: nv, error: ne } = await sb.from("bamboo_novedades").select("*").order("detected_at", { ascending: false }).limit(2000); out.novedades = ne ? [] : nv ?? []; }
       // Cambio 47: asignaciones temporales. Sin el SQL 31, la función no aparece y todo sigue igual.
       { const desde = new Date(Date.now() - 120 * 86400000).toISOString().slice(0, 10);
         const { data: as, error: ase } = await sb.from("asignaciones").select("*").gte("hasta", desde).order("desde", { ascending: false }).limit(3000);
@@ -116,7 +118,8 @@ export function createApi() {
           admin ? sb.from("bamboo_sync_log").select("*").order("started_at", { ascending: false }).limit(15).then(check)
             : sb.rpc("last_sync").then(({ data, error }) => (error ? sb.from("bamboo_sync_log").select("finished_at,ok").eq("ok", true).order("finished_at", { ascending: false }).limit(1).then(({ data: d }) => d ?? []) : data ?? [])),
         ]);
-        const out = { available: true, employees, days, goals, training, pto, log };
+        // Cambio 52: quien ya salió conserva su historial, pero no aparece en Horas ni en Reglas
+        const out = { available: true, employees: employees.filter((e) => !e.left_at), salieron: employees.filter((e) => e.left_at), days, goals, training, pto, log };
         // Feriados y cambios por persona: los ven todos los líderes (si las tablas aún no existen, quedan vacíos)
         const suave = (t, orden) => todo(() => (orden ? sb.from(t).select("*").order(orden, { ascending: false }) : sb.from(t).select("*"))).catch(() => []);
         const [holidays, config, choices, moves] = await Promise.all([suave("rule_holidays"), suave("rule_config"), suave("holiday_choices"), suave("holiday_moves")]);
