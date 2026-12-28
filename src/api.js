@@ -78,6 +78,8 @@ export function createApi() {
             sb.rpc("personas_para_asignar"),
           ]);
           out.asig.proyectos = pr ?? []; out.asig.personas = ps ?? [];
+          // Cambio 51: ¿ya existe la hora de inicio? Sin el SQL 34, el formulario no la pide.
+          out.asig.conHora = !(await sb.from("asignaciones").select("hora_inicio").limit(1)).error;
         } }
       // Quiénes son líderes (aunque no sean de mis grupos)
       try { const { data: lids } = await sb.rpc("lead_ids"); out.lead_ids = (lids ?? []).map((x) => (typeof x === "string" ? x : x.lead_ids ?? Object.values(x)[0])); } catch (_) { out.lead_ids = []; }
@@ -182,6 +184,10 @@ export function createApi() {
       let q = sb.from(table).select("*").match(match).limit(limit);
       if (order) q = q.order(order, { ascending: !desc });
       return check(await q) ?? [];
+    },
+    // Cambio 51: asignaciones no canceladas de estas personas que tocan esas fechas (para avisar si se cruzan)
+    async asignacionesEntre(ids, desde, hasta) {
+      return check(await sb.from("asignaciones").select("*").in("person_id", ids).neq("estado", "cancelada").lte("desde", hasta).gte("hasta", desde)) ?? [];
     },
     async removeWhere(table, match) {
       return check(await sb.from(table).delete().match(match));
