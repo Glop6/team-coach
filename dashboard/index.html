@@ -817,7 +817,33 @@ function niceName(raw){
   if(!raw) return '';
   return emailToNameString(raw).trim().split(/\s+/).map(w=>w.charAt(0).toUpperCase()+w.slice(1).toLowerCase()).join(' ');
 }
-function esc(s){ if(s===null||s===undefined) return ''; return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function esc(s){ if(s===null||s===undefined) return ''; return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+// Cambio 50: sin onclick en línea. esc() protege texto y atributos entre comillas, pero NO código dentro de un
+// onclick (el navegador convierte &#39; en ' antes de ejecutarlo). El HTML solo lleva data-accion y data-valor
+// (siempre con esc()), y este único listener decide qué hacer: un dato nunca llega a ejecutarse.
+const ACCIONES = {
+  'ver-proyecto': el=>{ drillProject = el.dataset.valor; renderTabContent(); },
+  'volver-proyectos': ()=>{ drillProject = null; renderTabContent(); },
+  'ver-persona': el=>{ drillPerson = el.dataset.valor; renderTabContent(); },
+  'volver-personas': ()=>{ drillPerson = null; renderTabContent(); },
+  'ver-qa-persona': el=>{ drillQaPerson = el.dataset.valor; renderTabContent(); },
+  'volver-qa': ()=>{ drillQaPerson = null; renderTabContent(); },
+  'nota-coaching': el=>draftCoachingNote(el.dataset.valor),
+  'nota-capacidad': el=>draftCapacityNote(el.dataset.valor),
+  'nota-grupo': el=>draftGroupCapacityNote(el.dataset.valor),
+  'loe-guardar': el=>saveLoeFix(el, false),
+  'loe-ok': el=>saveLoeFix(el, true),
+  'descargar-atencion': ()=>downloadAttentionList(),
+  'cerrar-modal': ()=>closeModal(),
+  'copiar': el=>{ navigator.clipboard.writeText(document.getElementById(el.dataset.valor).value); el.textContent = 'Copied!'; }
+};
+document.addEventListener('click', e=>{
+  const el = e.target.closest('[data-accion]');
+  if(el && Object.hasOwn(ACCIONES, el.dataset.accion)) ACCIONES[el.dataset.accion](el);
+});
+document.addEventListener('change', e=>{
+  if(e.target.id === 'attentionDocSel'){ attentionDocFilter = e.target.value; renderTabContent(); }
+});
 function truncate(s,n){ if(!s) return ''; s=String(s); return s.length>n? s.slice(0,n)+'…' : s; }
 function fmtDate(d){ if(!d) return '—'; try{ return d.toLocaleDateString('en-US',{day:'2-digit',month:'short',year:'2-digit'}); }catch(e){ return '—'; } }
 function fmtHours(min){ if(min===null||min===undefined||isNaN(min)) return '—'; return (min/60).toFixed(1)+' h'; }
@@ -2460,7 +2486,7 @@ function sourceDetailHtml(list, title){
     ${shown.map(({r,why})=>`<tr><td style="font-size:11.5px;">${why.map(esc).join('<br>')}</td><td>${esc(r.sourceFile||'')}</td><td class="muted">${esc(r.sourceSheet||'')}</td><td>${esc(r.caseId===null||r.caseId===undefined?'—':String(r.caseId))}</td><td>${esc(r.ownerDisplay||r.ownerRaw||'—')}</td><td>${r.date ? r.date.toISOString().slice(0,10) : '—'}</td><td class="num">${r.loe===null||isNaN(r.loe)?'—':r.loe}</td><td class="muted">${esc(r.originalType||'(empty)')}</td>${canFix?`<td>${loeFixCell(r,why)}</td>`:''}</tr>`).join('')}
     </tbody></table></div>
     ${bad.length>shown.length ? `<p class="muted" style="font-size:11.5px;">Showing the first ${shown.length} of ${bad.length.toLocaleString('en-US')} — download the full list below.</p>` : ''}
-    <button class="btn" style="margin-top:8px;" onclick="downloadAttentionList()">⬇ Download this list (Excel)</button>`
+    <button class="btn" style="margin-top:8px;" data-accion="descargar-atencion">⬇ Download this list (Excel)</button>`
     : '<p class="muted" style="font-size:12.5px;">✓ Nothing to fix in this selection: every record has a project, a system, a date and a LOE.</p>';
   return `
     <div class="card" style="margin-top:16px;">
@@ -2470,7 +2496,7 @@ function sourceDetailHtml(list, title){
     </div>
     <div class="card" style="margin-top:16px;">
       <h3>Records that need attention (${bad.length.toLocaleString('en-US')})</h3>
-      ${badDocs.length>1 ? `<label style="font-size:12px; display:block; margin-bottom:8px;">Document <select id="attentionDocSel" onchange="attentionDocFilter=this.value; renderTabContent();"><option value="">All documents (${allBad.length.toLocaleString('en-US')})</option>${badDocs.map(d=>`<option value="${esc(d)}" ${d===attentionDocFilter?'selected':''}>${esc(d)}</option>`).join('')}</select></label>` : ''}
+      ${badDocs.length>1 ? `<label style="font-size:12px; display:block; margin-bottom:8px;">Document <select id="attentionDocSel"><option value="">All documents (${allBad.length.toLocaleString('en-US')})</option>${badDocs.map(d=>`<option value="${esc(d)}" ${d===attentionDocFilter?'selected':''}>${esc(d)}</option>`).join('')}</select></label>` : ''}
       ${badTable}
     </div>`;
 }
@@ -2478,8 +2504,8 @@ function loeFixCell(r, why){
   if(!why.some(w=>/LOE/.test(w)) || !window.CAN_EDIT_LOE(r)) return '<span class="muted">—</span>';
   const k = encodeURIComponent(r.dedupKey);
   return `<span style="white-space:nowrap;"><input type="number" min="0" step="1" class="loeFixIn" data-k="${k}" placeholder="min" style="width:68px;">
-    <button class="btn" style="font-size:11px; padding:3px 8px;" onclick="saveLoeFix(this,false)" data-k="${k}">Save</button>
-    <button class="btn" style="font-size:11px; padding:3px 8px;" onclick="saveLoeFix(this,true)" data-k="${k}" title="The LOE is really 0 / not needed — stop flagging it">Mark OK</button></span>`;
+    <button class="btn" style="font-size:11px; padding:3px 8px;" data-accion="loe-guardar" data-k="${k}">Save</button>
+    <button class="btn" style="font-size:11px; padding:3px 8px;" data-accion="loe-ok" data-k="${k}" title="The LOE is really 0 / not needed — stop flagging it">Mark OK</button></span>`;
 }
 async function saveLoeFix(btn, markOk){
   const key = decodeURIComponent(btn.dataset.k), rec = STORE[key];
@@ -2530,7 +2556,7 @@ function renderProyectos(filtered){
   if(tableSearch.proyectos) rows = rows.filter(r=>r.project.toLowerCase().includes(tableSearch.proyectos.toLowerCase()));
   rows = sortRows(rows, tableSort.proyectos);
   const rowsHtml = rows.map(r=>`<tr>
-      <td><span class="person-link" onclick="drillProject='${esc(r.project)}'; renderTabContent();">${esc(r.project)}</span></td>
+      <td><span class="person-link" data-accion="ver-proyecto" data-valor="${esc(r.project)}">${esc(r.project)}</span></td>
       <td class="num">${r.cases.toLocaleString('en-US')}</td>
       <td class="num muted">${r.followUp? fmtHours(r.followUp) : '—'}</td>
       <td class="num">${pct(r.pctOfTotal)}</td>
@@ -2559,7 +2585,7 @@ function renderProjectDetail(filtered, project){
   const byPerson = groupCount(m.list.filter(r=>!r.isQueue && !CAPACITY_FULLY_EXCLUDED.has(r.ownerKey)), r=>r.ownerDisplay);
   const maxP = Math.max(...Object.values(byPerson), 1);
   return `
-    <button class="btn" onclick="drillProject=null; renderTabContent();" style="margin-bottom:14px;">← Back to projects</button>
+    <button class="btn" data-accion="volver-proyectos" style="margin-bottom:14px;">← Back to projects</button>
     <h2 style="margin-bottom:14px;">${esc(project)}</h2>
     <div class="kpi-grid">
       <div class="kpi"><div class="lbl">Cases</div><div class="val">${m.totalCases.toLocaleString('en-US')}</div></div>
@@ -2614,7 +2640,7 @@ function renderPersonas(filtered){
   const rowsHtml = rows.map(r=>{
     const former = FORMER_EMPLOYEES.has(r.key);
     return `<tr${former?' class="former-row"':''}>
-      <td><span class="person-link" onclick="drillPerson='${esc(r.key)}'; renderTabContent();">${esc(r.display)}</span>${former?' <span class="badge neutral" style="font-size:9.5px;">former</span>':''}</td>
+      <td><span class="person-link" data-accion="ver-persona" data-valor="${esc(r.key)}">${esc(r.display)}</span>${former?' <span class="badge neutral" style="font-size:9.5px;">former</span>':''}</td>
       <td class="num">${r.cases}</td>
       <td class="num">${pct(r.pctOfTotal)}</td>
       <td class="num">${fmtHours(r.loe)}</td>
@@ -2663,7 +2689,7 @@ function renderPersonDetail(filtered, personKey){
   }).length;
   const studyMin = list.filter(r=>r.project===PROJECT_LABELS.studio && r.loe!==null && !isNaN(r.loe)).reduce((s,r)=>s+r.loe,0);
   return `
-    <button class="btn" onclick="drillPerson=null; renderTabContent();" style="margin-bottom:14px;">← Back to people</button>
+    <button class="btn" data-accion="volver-personas" style="margin-bottom:14px;">← Back to people</button>
     <h2 style="margin-bottom:4px;">${esc(display)}</h2>
     ${assignment ? `<p class="muted" style="font-size:12.5px; margin-bottom:14px;">Reference assignment: <strong>${esc(assignment.primary)}</strong>${assignment.secondary?' · secondary: '+esc(assignment.secondary):''}${assignment.dedicated?' <span class="badge ok">Dedicated, does not support other projects</span>':''}</p>` : '<p class="muted" style="font-size:12px; margin-bottom:14px;">No reference assignment loaded.</p>'}
     <div class="kpi-grid">
@@ -3084,7 +3110,7 @@ function renderCapacidad(filtered){
     else if(pctCap < 60) signal = { label:'Possible available capacity', cls:'warn' };
     const dualBadge = DUAL_ROLE_LEADERSHIP.has(key) ? ` <span class="badge" style="background:#eef2ff; color:#4338ca; font-size:10px;" title="Also holds a leadership/collaborator role">also leadership/collaborator</span>` : '';
     const lowCapAiBtn = (aiVisible('capacity_note') && withSignal && expectedHours>0 && pctCap<aiAlertSettings.capacityIndividualThreshold)
-      ? ` <button class="btn small" style="font-size:10.5px; padding:2px 6px;" onclick="draftCapacityNote('${esc(key)}')">✨ AI check-in note</button>` : '';
+      ? ` <button class="btn small" style="font-size:10.5px; padding:2px 6px;" data-accion="nota-capacidad" data-valor="${esc(key)}">✨ AI check-in note</button>` : '';
     return `<tr>
       <td>${esc(p.display)}${dualBadge}</td>
       <td class="num">${p.hours.toFixed(0)} h</td>
@@ -3109,9 +3135,9 @@ function renderCapacidad(filtered){
       <h3>Capacity assumptions (editable)</h3>
       <div style="display:flex; gap:20px; align-items:flex-end; flex-wrap:wrap;">
         <div><label class="muted" style="font-size:11px; display:block; margin-bottom:4px;">Effective hours per day</label>
-          <input type="text" id="capHoursDay" value="${capacitySettings.hoursPerDay}" style="width:70px;"></div>
+          <input type="text" id="capHoursDay" value="${esc(capacitySettings.hoursPerDay)}" style="width:70px;"></div>
         <div><label class="muted" style="font-size:11px; display:block; margin-bottom:4px;">Working days per month</label>
-          <input type="text" id="capDaysMonth" value="${capacitySettings.daysPerMonth}" style="width:70px;"></div>
+          <input type="text" id="capDaysMonth" value="${esc(capacitySettings.daysPerMonth)}" style="width:70px;"></div>
         <div class="muted" style="font-size:12.5px;">= <strong>${stdMonthly.toFixed(1)} h</strong> standard capacity per person / month</div>
         <button class="btn" id="capApply">Apply</button>
         <label style="font-size:12.5px; display:flex; align-items:center; gap:6px; margin-left:8px;">
@@ -3424,7 +3450,7 @@ async function draftCoachingNote(ownerKey){
         <p class="muted" style="font-size:12px;">Drafted from ${realIssues.length} recent real-error case(s) in the current date range. Review and edit before sending — this is a starting point, not a final message.</p>
         <div id="coachingNoteBody" class="muted">Generating…</div>
         <div style="margin-top:16px; display:flex; gap:8px; justify-content:flex-end;">
-          <button class="btn" onclick="closeModal()">Close</button>
+          <button class="btn" data-accion="cerrar-modal">Close</button>
         </div>
       </div>
     </div>`;
@@ -3436,7 +3462,7 @@ async function draftCoachingNote(ownerKey){
     if(body){
       body.className = '';
       body.innerHTML = `<textarea id="coachingNoteText" style="width:100%; min-height:160px; font-family:inherit; font-size:13px;" readonly>${esc(reply.trim())}</textarea>
-        <button class="btn" style="margin-top:8px;" onclick="navigator.clipboard.writeText(document.getElementById('coachingNoteText').value); this.textContent='Copied!';">Copy</button>`;
+        <button class="btn" style="margin-top:8px;" data-accion="copiar" data-valor="coachingNoteText">Copy</button>`;
     }
   }catch(err){
     const body = document.getElementById('coachingNoteBody');
@@ -3474,7 +3500,7 @@ async function draftCapacityNote(ownerKey){
         <p class="muted" style="font-size:12px;">Drafted from ${mkeys.length} month(s) of logged capacity in the current filter. This flags low utilization, not performance — review and edit before sending.</p>
         <div id="capacityNoteBody" class="muted">Generating…</div>
         <div style="margin-top:16px; display:flex; gap:8px; justify-content:flex-end;">
-          <button class="btn" onclick="closeModal()">Close</button>
+          <button class="btn" data-accion="cerrar-modal">Close</button>
         </div>
       </div>
     </div>`;
@@ -3485,7 +3511,7 @@ async function draftCapacityNote(ownerKey){
     if(body){
       body.className = '';
       body.innerHTML = `<textarea id="capacityNoteText" style="width:100%; min-height:160px; font-family:inherit; font-size:13px;" readonly>${esc(reply.trim())}</textarea>
-        <button class="btn" style="margin-top:8px;" onclick="navigator.clipboard.writeText(document.getElementById('capacityNoteText').value); this.textContent='Copied!';">Copy</button>`;
+        <button class="btn" style="margin-top:8px;" data-accion="copiar" data-valor="capacityNoteText">Copy</button>`;
     }
   }catch(err){
     const body = document.getElementById('capacityNoteBody');
@@ -3514,7 +3540,7 @@ async function draftGroupCapacityNote(groupKey){
         <p class="muted" style="font-size:12px;">Group is at ${latestPct}% of standard capacity this month (below the ${aiAlertSettings.capacityGroupThreshold}% threshold). Review and edit before sending.</p>
         <div id="groupNoteBody" class="muted">Generating…</div>
         <div style="margin-top:16px; display:flex; gap:8px; justify-content:flex-end;">
-          <button class="btn" onclick="closeModal()">Close</button>
+          <button class="btn" data-accion="cerrar-modal">Close</button>
         </div>
       </div>
     </div>`;
@@ -3526,7 +3552,7 @@ async function draftGroupCapacityNote(groupKey){
     if(body){
       body.className = '';
       body.innerHTML = `<textarea id="groupNoteText" style="width:100%; min-height:170px; font-family:inherit; font-size:13px;" readonly>${esc(reply.trim())}</textarea>
-        <button class="btn" style="margin-top:8px;" onclick="navigator.clipboard.writeText(document.getElementById('groupNoteText').value); this.textContent='Copied!';">Copy</button>`;
+        <button class="btn" style="margin-top:8px;" data-accion="copiar" data-valor="groupNoteText">Copy</button>`;
     }
   }catch(err){
     const body = document.getElementById('groupNoteBody');
@@ -3747,7 +3773,7 @@ function buildGroupBreakdown(filtered, monthsCount){
     const day = `${r.date.getFullYear()}-${String(r.date.getMonth()+1).padStart(2,'0')}-${String(r.date.getDate()).padStart(2,'0')}`;
     const o = cwDaily[r.ownerKey] = cwDaily[r.ownerKey] || {};
     const d = o[day] = o[day] || { used:0, rows:0, minutes:0 };
-    d.used += r.deliverablesUsed; d.rows++; if(r.loe!==null && !isNaN(r.loe)) d.minutes += r.loe;
+    d.used += Number(r.deliverablesUsed) || 0; d.rows++; if(r.loe!==null && !isNaN(r.loe)) d.minutes += r.loe;
   });
   return { months, perPerson, groupData, explicitFilterActive, cwDaily };
 }
@@ -3804,7 +3830,7 @@ function renderGrupos(filtered){
         <div style="max-height:260px; overflow:auto;"><table><thead><tr><th>Day</th><th>Deliverables used</th><th>Assets</th><th>Minutes</th></tr></thead><tbody>${days.map(([d,v])=>`<tr><td>${d}</td><td class="num">${v.used}</td><td class="num">${v.rows}</td><td class="num">${v.minutes}</td></tr>`).join('')}</tbody></table></div></details>`;
     }).join('') : '';
     const groupAiBtn = (aiVisible('group_capacity_note') && latestPct < aiAlertSettings.capacityGroupThreshold)
-      ? ` <button class="btn small" style="font-size:10.5px; padding:2px 6px;" onclick="draftGroupCapacityNote('${esc(gk)}')">✨ AI: alert for ${esc(g.leaderDisplay)}</button>` : '';
+      ? ` <button class="btn small" style="font-size:10.5px; padding:2px 6px;" data-accion="nota-grupo" data-valor="${esc(gk)}">✨ AI: alert for ${esc(g.leaderDisplay)}</button>` : '';
     return `
     <div class="card" style="margin-bottom:16px;">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
@@ -4324,7 +4350,7 @@ function renderMonthly(){
         <button class="btn" id="monthlyAiBtn">${monthlyNarratives[monthKey] ? 'Write again' : 'Write the narrative'}</button>
       </div>
       <div id="monthlyAiOut" style="margin-top:10px;">${monthlyNarratives[monthKey] ? `<textarea id="monthlyAiText" style="width:100%; min-height:200px; font-family:inherit; font-size:13px; line-height:1.5;" readonly>${esc(monthlyNarratives[monthKey])}</textarea>
-      <button class="btn" style="margin-top:6px;" onclick="navigator.clipboard.writeText(document.getElementById('monthlyAiText').value); this.textContent='Copied!';">Copy</button>` : ''}</div>
+      <button class="btn" style="margin-top:6px;" data-accion="copiar" data-valor="monthlyAiText">Copy</button>` : ''}</div>
     </div>` : ''}
 
     ${verPrimario ? `<div class="card" style="margin-top:16px; border-top:4px solid var(--accent,#2457D6);">
@@ -4404,7 +4430,7 @@ async function generateMonthlyNarrative(){
     monthlyNarratives[monthKey] = reply.trim();
     out.className = '';
     out.innerHTML = `<textarea id="monthlyAiText" style="width:100%; min-height:200px; font-family:inherit; font-size:13px; line-height:1.5;" readonly>${esc(monthlyNarratives[monthKey])}</textarea>
-      <button class="btn" style="margin-top:6px;" onclick="navigator.clipboard.writeText(document.getElementById('monthlyAiText').value); this.textContent='Copied!';">Copy</button>`;
+      <button class="btn" style="margin-top:6px;" data-accion="copiar" data-valor="monthlyAiText">Copy</button>`;
   }catch(err){ out.className = 'muted'; out.style.color = 'var(--danger)'; out.textContent = 'Error: ' + err.message; }
   if(btn) btn.disabled = false;
 }
@@ -4574,7 +4600,7 @@ function renderQA(){
       : r.fuTotal===0 ? '<span class="muted">—</span>'
       : `<span title="Number of cases that needed a 1st / 2nd / 3rd+ follow-up">${r.fu1} 1st · ${r.fu2} 2nd${r.fu3?` · ${r.fu3} 3rd+`:''}</span>`;
     return `<tr${former?' class="former-row"':''}>
-      <td><span class="person-link" onclick="drillQaPerson='${esc(r.key)}'; renderTabContent();">${esc(r.display)}</span>${former?' <span class="badge neutral" style="font-size:9.5px;">former</span>':''}${alert?` <span class="badge bad" title="Bug rate above ${aiAlertSettings.qaBadgeThreshold}% of closed reviews">⚠ high error rate</span>`:''}${showAiBtn?` <button class="btn small" style="font-size:10.5px; padding:2px 6px;" onclick="draftCoachingNote('${esc(r.key)}')">✨ AI coaching note</button>`:''}</td>
+      <td><span class="person-link" data-accion="ver-qa-persona" data-valor="${esc(r.key)}">${esc(r.display)}</span>${former?' <span class="badge neutral" style="font-size:9.5px;">former</span>':''}${alert?` <span class="badge bad" title="Bug rate above ${aiAlertSettings.qaBadgeThreshold}% of closed reviews">⚠ high error rate</span>`:''}${showAiBtn?` <button class="btn small" style="font-size:10.5px; padding:2px 6px;" data-accion="nota-coaching" data-valor="${esc(r.key)}">✨ AI coaching note</button>`:''}</td>
       <td class="num">${r.total}</td>
       <td class="num">${r.bugs} <span class="muted" style="font-size:10.5px;">(${r.critical} · ${r.failed})</span></td>
       <td class="num">${pct(r.errorRate)}</td>
@@ -4754,7 +4780,7 @@ function renderQaPersonDetail(list, key){
     .sort((a,b)=>(b.dateCompleted?b.dateCompleted.getTime():0)-(a.dateCompleted?a.dateCompleted.getTime():0))
     .slice(0,20);
   return `
-    <button class="btn" onclick="drillQaPerson=null; renderTabContent();" style="margin-bottom:14px;">← Back to QA</button>
+    <button class="btn" data-accion="volver-qa" style="margin-bottom:14px;">← Back to QA</button>
     <h2 style="margin-bottom:14px;">${esc(display)}</h2>
     <div class="kpi-grid">
       <div class="kpi"><div class="lbl">Total reviewed</div><div class="val">${total}</div>${q.enCurso?`<div class="muted" style="font-size:10.5px;">${q.enCurso} in progress</div>`:''}</div>
@@ -5167,9 +5193,9 @@ function renderSettings(){
       <td>${esc(peopleDisplay[key]||key)}</td>
       <td><select class="psCountry">${countryOptions}</select></td>
       <td>${showCity ? `<select class="psCity"><option value="La Paz">La Paz</option><option value="Cochabamba">Cochabamba</option><option value="Santa Cruz">Santa Cruz</option></select>` : '<span class="muted">—</span>'}</td>
-      <td><input type="date" class="psHireDate" value="${ps.hireDate||''}" style="width:130px;"></td>
-      <td><input type="text" class="psPto" value="${ps.ptoDays}" style="width:50px;"></td>
-      <td><input type="text" class="psCapacity" value="${ps.capacityPct}" style="width:50px;"></td>
+      <td><input type="date" class="psHireDate" value="${esc(ps.hireDate||'')}" style="width:130px;"></td>
+      <td><input type="text" class="psPto" value="${esc(ps.ptoDays)}" style="width:50px;"></td>
+      <td><input type="text" class="psCapacity" value="${esc(ps.capacityPct)}" style="width:50px;"></td>
     </tr>`;
   }).join('');
 
@@ -5252,17 +5278,17 @@ function renderSettings(){
       <p class="muted" style="font-size:12px; margin-bottom:10px;">Controls when the ✨ AI buttons appear across QA, Capacity, and By Groups. Changes save automatically.</p>
       <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:14px;">
         <div><label class="muted" style="font-size:11px; display:block; margin-bottom:4px;">QA — "high error rate" badge threshold (%)</label>
-          <input type="text" id="aiQaBadge" value="${aiAlertSettings.qaBadgeThreshold}" style="width:70px;"></div>
+          <input type="text" id="aiQaBadge" value="${esc(aiAlertSettings.qaBadgeThreshold)}" style="width:70px;"></div>
         <div><label class="muted" style="font-size:11px; display:block; margin-bottom:4px;">QA — AI coaching note threshold (%)</label>
-          <input type="text" id="aiQaCoaching" value="${aiAlertSettings.qaCoachingThreshold}" style="width:70px;"></div>
+          <input type="text" id="aiQaCoaching" value="${esc(aiAlertSettings.qaCoachingThreshold)}" style="width:70px;"></div>
         <div><label class="muted" style="font-size:11px; display:block; margin-bottom:4px;">QA — min. reviews before flagging</label>
-          <input type="text" id="aiQaMinReviews" value="${aiAlertSettings.qaMinReviews}" style="width:70px;"></div>
+          <input type="text" id="aiQaMinReviews" value="${esc(aiAlertSettings.qaMinReviews)}" style="width:70px;"></div>
         <div><label class="muted" style="font-size:11px; display:block; margin-bottom:4px;">QA — consecutive worsening months</label>
-          <input type="text" id="aiQaWorsening" value="${aiAlertSettings.qaWorseningMonths}" style="width:70px;"></div>
+          <input type="text" id="aiQaWorsening" value="${esc(aiAlertSettings.qaWorseningMonths)}" style="width:70px;"></div>
         <div><label class="muted" style="font-size:11px; display:block; margin-bottom:4px;">Capacity — individual check-in threshold (%)</label>
-          <input type="text" id="aiCapIndiv" value="${aiAlertSettings.capacityIndividualThreshold}" style="width:70px;"></div>
+          <input type="text" id="aiCapIndiv" value="${esc(aiAlertSettings.capacityIndividualThreshold)}" style="width:70px;"></div>
         <div><label class="muted" style="font-size:11px; display:block; margin-bottom:4px;">Capacity — group alert threshold (%)</label>
-          <input type="text" id="aiCapGroup" value="${aiAlertSettings.capacityGroupThreshold}" style="width:70px;"></div>
+          <input type="text" id="aiCapGroup" value="${esc(aiAlertSettings.capacityGroupThreshold)}" style="width:70px;"></div>
       </div>
     </div>
 
@@ -5534,9 +5560,11 @@ document.getElementById('exportPdfBtn').addEventListener('click', ()=>{
 document.getElementById('exportSnapshotBtn').addEventListener('click', ()=>{
   try{
     const payload = Object.values(STORE).map(recToArr);
-    const dataJson = JSON.stringify(payload);
+    // Cambio 50: va dentro de un <script>: con cada "<" escapado, un título no puede cerrar la etiqueta y colar código
+    const paraScript = x => JSON.stringify(x).replace(/</g, '\\u003c');
+    const dataJson = paraScript(payload);
     const qaPayload = Object.values(QA_STORE).map(qaRecToArr);
-    const qaJson = JSON.stringify(qaPayload);
+    const qaJson = paraScript(qaPayload);
     const fullHtml = document.documentElement.outerHTML;
     // This exact string only appears twice in the page: the placeholder <script>
     // tag near the top of <head> (what we want to replace) and this line itself,
@@ -5551,8 +5579,8 @@ document.getElementById('exportSnapshotBtn').addEventListener('click', ()=>{
       return;
     }
     const snapshotHtml = '<!DOCTYPE html>\n' + fullHtml
-      .replace(marker, "window.__PRELOADED__ = " + dataJson + ";")
-      .replace(qaMarker, "window.__PRELOADED_QA__ = " + qaJson + ";");
+      .replace(marker, ()=>"window.__PRELOADED__ = " + dataJson + ";")   // función: "$&" en un dato no se interpreta
+      .replace(qaMarker, ()=>"window.__PRELOADED_QA__ = " + qaJson + ";");
     const blob = new Blob([snapshotHtml], {type:'text/html'});
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
