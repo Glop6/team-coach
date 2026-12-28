@@ -10,6 +10,7 @@ import { MiEspacio, MisIncidencias, MisReuniones, MisPendientes, MisNotas } from
 import { RendimientoInicio, RendimientoGrupo, RendimientoPersona, hayRendimiento, rangoPerf } from "./rendimiento.js";
 import { AsignarBtn, AsigPanel, AsigPersona, EtiquetaAsig, campanaAsig } from "./asignaciones.js";
 import { PrepV2, LiderazgoPersona } from "./prep.js";
+import { NovedadesPanel, FichaBamboo, campanaNovedades } from "./novedades.js";
 
 const html = htm.bind(h);
 const Ctx = createContext(null);
@@ -384,6 +385,7 @@ function TeamView() {
     </div>
 
     <${AsigPanel} />
+    <${NovedadesPanel} />
 
     <div class="legend muted"><span><b class="m-late"></b> ${t("vencidos")}</span><span><b class="m-open"></b> ${t("abiertos")}</span><span><b class="m-use"></b> ${t("métodos en uso")}</span></div>
 
@@ -779,6 +781,7 @@ function EditPerson({ person, onClose, defaultGroup }) {
   const save = async (e) => {
     e.preventDefault();
     const patch = { full_name: f.full_name, nickname: f.nickname || null, title: f.title || null, focus: f.focus || null, notes: f.notes || null, email: f.email || null, group_id: f.group_id || null, status: f.status, is_lead: !!f.is_lead };
+    if ((f.bamboo_id || null) !== (person.bamboo_id ?? null)) patch.bamboo_id = f.bamboo_id || null;   // Cambio 52
     try {
       if (person.id) await api.update("people", person.id, patch);
       else await api.insert("people", [patch]);
@@ -787,6 +790,8 @@ function EditPerson({ person, onClose, defaultGroup }) {
   };
   return html`<${Modal} title=${person.id ? t("Editar persona") : t("Agregar persona")} onClose=${onClose}>
     <form class="stack" onSubmit=${save}>
+      <${FichaBamboo} person=${person} value=${f.bamboo_id} onPick=${(e) => setF({ ...f, bamboo_id: e?.bamboo_id ?? null,
+        ...(e && !person.id ? { full_name: e.full_name, email: e.email ?? "", title: f.title || e.job_title || "" } : e ? { email: f.email || e.email || "" } : {}) })} />
       <div class="row"><label class="grow">${t("Nombre completo")}<input required value=${f.full_name ?? ""} onInput=${set("full_name")} /></label><label>${t("Apodo")}<input value=${f.nickname ?? ""} onInput=${set("nickname")} /></label></div>
       <div class="row"><label class="grow">${t("Rol")}<input value=${f.title ?? ""} onInput=${set("title")} /></label>
         <label class="grow">${t("Grupo")}<select value=${f.group_id ?? ""} onChange=${set("group_id")}><option value="">${t("Sin grupo")}</option>${data.groups.map((g) => html`<option value=${g.id}>${g.name}</option>`)}</select></label></div>
@@ -812,6 +817,7 @@ function AddToGroup({ lead, onClose }) {
   const [pid, setPid] = useState(null);
   const [name, setName] = useState("");
   const [title, setTitle] = useState("");
+  const [ficha, setFicha] = useState(null);   // Cambio 52: empleado de Bamboo elegido
   const [busy, setBusy] = useState(false);
   const save = async (e) => {
     e.preventDefault();
@@ -823,7 +829,7 @@ function AddToGroup({ lead, onClose }) {
         await api.update("people", pid, { group_id: gid, status: "activo" });
       } else {
         if (!name.trim()) { setBusy(false); return toast(t("Escribe el nombre."), "bad"); }
-        await api.insert("people", [{ full_name: name.trim(), title: title || null, group_id: gid, status: "activo" }]);
+        await api.insert("people", [{ full_name: name.trim(), title: title || null, group_id: gid, status: "activo", ...(ficha ? { bamboo_id: ficha.bamboo_id, email: ficha.email || null } : {}) }]);
       }
       toast(t("Agregado al grupo")); await reload(); onClose();
     } catch (x) { toast(x.message, "bad"); setBusy(false); }
@@ -838,7 +844,8 @@ function AddToGroup({ lead, onClose }) {
       ${mode === "existing"
         ? html`<label>${t("Persona")}<${PersonSelect} value=${pid} onChange=${setPid} only=${(p) => p.group_id !== gid && p.id !== lead.id} allowEmpty=${t("Elige una persona")} includeInactive /></label>
                <p class="small muted">${t("Se mueve a este grupo y sale del anterior.")}</p>`
-        : html`<label>${t("Nombre completo")}<input required value=${name} onInput=${(e) => setName(e.target.value)} /></label>
+        : html`<${FichaBamboo} person=${{}} value=${ficha?.bamboo_id} onPick=${(e) => { setFicha(e); if (e) { setName(e.full_name); setTitle(title || e.job_title || ""); } }} />
+               <label>${t("Nombre completo")}<input required value=${name} onInput=${(e) => setName(e.target.value)} /></label>
                <label>${t("Rol")}<input value=${title} onInput=${(e) => setTitle(e.target.value)} /></label>`}
       <div class="row end"><button type="button" onClick=${onClose}>${t("Cancelar")}</button><button class="primary" disabled=${busy}>${t("Agregar")}</button></div>
     </form>
@@ -2167,7 +2174,7 @@ const tsDia = (d) => new Date(d + "T00:00:00").getTime();
 export function campana(ctx) {
   const { data, isAdmin, me, session, bamboo, idx } = ctx;
   const yo = session.user.id;
-  const grupos = [...campanaAsig(ctx)];   // Cambio 47
+  const grupos = [...campanaAsig(ctx), ...campanaNovedades(ctx)];   // Cambios 47 y 52
   // 1) Kudos e incidencias nuevas (los kudos primero: lo positivo también se ve)
   const todasNuevas = nuevas(ctx);
   const kud = todasNuevas.filter(esKudos);

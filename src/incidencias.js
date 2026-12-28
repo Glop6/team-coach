@@ -32,7 +32,7 @@ export const puedeAnotar = (ctx, pid) => !!pid && (ctx.isAdmin || (pid !== ctx.m
 export function nombreDe(ctx, inc) {
   const p = inc.person_id && ctx.idx.person(inc.person_id);
   if (p) return p.full_name;
-  return (ctx.bamboo?.employees ?? []).find((e) => e.bamboo_id === inc.bamboo_id)?.full_name ?? "—";
+  return [...(ctx.bamboo?.employees ?? []), ...(ctx.bamboo?.salieron ?? [])].find((e) => e.bamboo_id === inc.bamboo_id)?.full_name ?? "—";
 }
 
 /** Es una incidencia mía (sobre mí). Las veo, pero no las anulo ni las edito. */

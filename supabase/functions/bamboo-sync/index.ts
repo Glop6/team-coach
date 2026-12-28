@@ -4,6 +4,8 @@
 //  que está debajo de Gus en Bamboo, las evalúa con las mismas reglas que Bamboo Check
 //  y las guarda en las tablas bamboo_* (cada líder ve solo su cadena, por RLS).
 //  Cambio 49: copia también la foto de cada persona al bucket PRIVADO "fotos" (33_fotos_bamboo.sql).
+//  Cambio 52: deja en bamboo_novedades a quien es nuevo en Bamboo (lo acepta el admin) y marca inactivo a
+//  quien Bamboo confirma que salió, sin borrar su historial (35_personas_bamboo.sql).
 //
 //  Quién puede llamarla:
 //    · Gus (admin) desde el botón "Actualizar desde Bamboo" de la app.
@@ -615,6 +617,102 @@ export function enlazar(personas: any[], bamboo: { id: string; nombre: string; e
 }
 
 // ---------------------------------------------------------------------
+// Cambio 52: novedades de personas (nuevas, bajas, regresos)
+// ---------------------------------------------------------------------
+export const MAX_BAJAS = 5;      // si faltan más de golpe, no se inactiva a nadie: decide el admin
+const ACTIVAS = ["activo", "pausado"];
+
+/** Qué cambiar según lo que se ve en Bamboo. No llama a nadie.
+ *  ausentes: personas activas de Team Coach, vinculadas, que ya no están en el equipo de Bamboo, con lo que se
+ *  averiguó de cada una ("baja" = Bamboo confirma que salió; "error" = no se pudo consultar, se reintenta). */
+export function planNovedades(o: {
+  personas: any[]; previas: any[]; enAlcance: { id: string; nombre: string }[]; personaDe: Map<string, string>;
+  ausentes: { persona: any; causa: "baja" | "supervisor" | "excluida" | "sin_confirmar" | "error" }[]; ahora: string;
+}) {
+  const prev = new Map(o.previas.map((n) => [n.bamboo_id, n]));
+  const porId = new Map(o.personas.map((p) => [p.id, p]));
+  const guardar: any[] = [], quitar: string[] = [], inactivar: string[] = [];
+  const nota = (bamboo_id: string, tipo: string, full_name: string, person_id: string | null, motivo: string | null = null) =>
+    guardar.push({ bamboo_id, tipo, motivo, estado: "pendiente", full_name, person_id, detected_at: o.ahora, resolved_at: null });
+
+  const dentro = new Set(o.enAlcance.map((e) => e.id));
+  for (const { id, nombre } of o.enAlcance) {
+    const n = prev.get(id), p = porId.get(o.personaDe.get(id) ?? "");
+    if (!p) {
+      // Sin ficha: nueva, salvo que ya esté en la lista o la hayan ignorado
+      if (!n || n.tipo !== "nueva" || n.estado === "aceptada") nota(id, "nueva", nombre, null);
+    } else if (!n) continue;
+    else if (n.tipo === "baja" && !ACTIVAS.includes(p.status)) nota(id, "volvio", nombre, p.id);
+    else if (n.tipo === "baja" || n.tipo === "fuera") quitar.push(id);
+    else if (n.estado !== "aceptada" && (n.tipo === "nueva" || ACTIVAS.includes(p.status))) {
+      guardar.push({ ...n, estado: "aceptada", person_id: p.id, resolved_at: o.ahora });   // la vincularon por otro lado
+    }
+  }
+  // Nuevas o regresos que se fueron antes de que alguien las aceptara
+  for (const n of o.previas) if (!dentro.has(n.bamboo_id) && ["nueva", "volvio"].includes(n.tipo) && n.estado === "pendiente") quitar.push(n.bamboo_id);
+
+  // Bajas. Lo que frenó "muchas" lo decide el admin, una por una; y si él reactivó a alguien ya dado de baja, se respeta.
+  const bajas = o.ausentes.filter(({ persona, causa }) => {
+    const n = prev.get(persona.bamboo_id);
+    return causa === "baja" && n?.tipo !== "baja" && !(n?.tipo === "fuera" && n.motivo === "muchas");
+  });
+  const freno = bajas.length > MAX_BAJAS;
+  const fuera = (persona: any, motivo: string) => {
+    const n = prev.get(persona.bamboo_id);
+    if (n?.tipo === "fuera" && n.motivo === motivo) return;               // ya avisado (pendiente o ignorado)
+    if (n?.tipo === "baja") return;
+    nota(persona.bamboo_id, "fuera", persona.full_name, persona.id, motivo);
+  };
+  for (const { persona } of bajas) {
+    if (freno) { fuera(persona, "muchas"); continue; }
+    inactivar.push(persona.id);
+    nota(persona.bamboo_id, "baja", persona.full_name, persona.id);
+  }
+  for (const { persona, causa } of o.ausentes) if (causa !== "baja" && causa !== "error") fuera(persona, causa);
+  const conNota = new Set(guardar.map((n) => n.bamboo_id));
+  return { guardar, quitar: quitar.filter((id) => !conNota.has(id)), inactivar, freno: freno ? bajas.length : 0 };
+}
+
+/** Averigua por qué falta cada ausente. Solo es "baja" si Bamboo lo dice; un 403/404 puede ser falta de permiso. */
+async function causasAusencia(api: Api, ausentes: any[], emps: any[], rules: Rules, hoy: string) {
+  const porId = new Map(emps.map((e) => [String(e.id), e]));
+  const res = await enParalelo(ausentes.map((p) => p.bamboo_id), async (id) => porId.get(id)
+    ?? await api("GET", `/employees/${id}?fields=displayName,status,employmentHistoryStatus,terminationDate`));
+  return ausentes.map((persona) => {
+    const e = res.get(persona.bamboo_id) as any;
+    if (e instanceof Error) return { persona, causa: /HTTP 40[34]/.test(e.message) ? "sin_confirmar" as const : "error" as const };
+    if (!e || !e.status) return { persona, causa: "sin_confirmar" as const };
+    if (!activo(e, hoy)) return { persona, causa: "baja" as const };
+    return { persona, causa: rules.excluidos.has(norm(e.displayName)) ? "excluida" as const : "supervisor" as const };
+  });
+}
+
+async function sincronizarPersonas(db: any, api: Api, o: { personas: any[]; emps: any[]; rules: Rules; hoy: string;
+  enAlcance: { id: string; nombre: string }[]; yo: string; personaDe: Map<string, string> }, avisos: string[]) {
+  const { data: previas, error } = await db.from("bamboo_novedades").select("*");
+  if (error) throw new Error(error.message);
+  const dentro = new Set([o.yo, ...o.enAlcance.map((e) => e.id)]);
+  const vinculadas = new Set(o.personaDe.values());
+  const faltan = o.personas.filter((p) => p.bamboo_id && !dentro.has(p.bamboo_id) && !vinculadas.has(p.id) && ACTIVAS.includes(p.status));
+  const ausentes = await causasAusencia(api, faltan, o.emps, o.rules, o.hoy);
+  const plan = planNovedades({ personas: o.personas, previas: previas ?? [], enAlcance: o.enAlcance, personaDe: o.personaDe, ausentes, ahora: new Date().toISOString() });
+
+  if (plan.inactivar.length) {
+    const { error: e } = await db.from("people").update({ status: "inactivo" }).in("id", plan.inactivar);
+    if (e) throw new Error(e.message);
+  }
+  await porLotes(plan.guardar, 200, (l) => db.from("bamboo_novedades").upsert(l));
+  if (plan.quitar.length) {
+    const { error: e } = await db.from("bamboo_novedades").delete().in("bamboo_id", plan.quitar);
+    if (e) throw new Error(e.message);
+  }
+  const errores = ausentes.filter((a) => a.causa === "error").length;
+  if (errores) avisos.push(`Personas: no se pudo consultar a ${errores} que ya no aparecen; se reintenta en la próxima`);
+  if (plan.freno) avisos.push(`Personas: faltan ${plan.freno} de golpe en Bamboo; no se inactivó a nadie. Revísalas en Equipo`);
+  return { nuevas: plan.guardar.filter((n) => n.tipo === "nueva" && n.estado === "pendiente").length, inactivadas: plan.inactivar.length };
+}
+
+// ---------------------------------------------------------------------
 // Bamboo y Claude (red)
 // ---------------------------------------------------------------------
 export function bambooClient(key: string, subdominio: string, fetcher: typeof fetch = fetch) {
@@ -662,7 +760,7 @@ export async function enParalelo<T>(ids: string[], fn: (id: string) => Promise<T
 }
 
 async function empleados(api: Api) {
-  const campos = ["id", "displayName", "workEmail", "supervisorEId", "country", "location", "status", "employmentHistoryStatus", "terminationDate"];
+  const campos = ["id", "displayName", "workEmail", "supervisorEId", "country", "location", "status", "employmentHistoryStatus", "terminationDate", "jobTitle"];
   try {
     const data = await api("POST", "/reports/custom?format=JSON&onlyCurrent=true", { title: "team-coach", fields: campos });
     const lista = data?.employees ?? [];
@@ -892,11 +990,24 @@ export async function sincronizar(db: any, api: Api, opts: { aiKey?: string; aiM
   if (yoEmp) empRows.push({ bamboo_id: yo, full_name: yoEmp.displayName, email: yoEmp.workEmail ?? null, supervisor_id: null,
     country: paisDe(yoEmp, rules.feriados), info: "", week_end: null, person_id: personaDe.get(yo) ?? null, ai_obs: null, obs: [], updated_at: new Date().toISOString() });
   const enAlcance = empRows.map((r) => r.bamboo_id);
-  await porLotes(empRows, 200, (l) => db.from("bamboo_employees").upsert(l));
-  const { data: viejosEmp } = await db.from("bamboo_employees").select("bamboo_id");
-  const fuera = (viejosEmp ?? []).map((r: any) => r.bamboo_id).filter((b: string) => !enAlcance.includes(b));
-  if (fuera.length) await db.from("bamboo_employees").delete().in("bamboo_id", fuera);
-  if (fuera.length) await db.storage.from("fotos").remove(fuera.map((b: string) => `${b}.jpg`)).catch(() => {});
+  // Cambio 52: quien ya no está queda con su fecha de salida; antes se borraba con todo su historial.
+  // Sin supervisor deja de verlo su líder anterior. Sin el SQL 35, no se borra ni se marca nada: solo se avisa.
+  const { data: viejosEmp, error: e35 } = await db.from("bamboo_employees").select("bamboo_id,left_at");
+  await porLotes(e35 ? empRows : empRows.map((r) => ({ ...r, left_at: null, job_title: (r.bamboo_id === yo ? yoEmp : equipo.get(r.bamboo_id))?.jobTitle || null })),
+    200, (l) => db.from("bamboo_employees").upsert(l));
+  let novedades = { nuevas: 0, inactivadas: 0 };
+  if (e35) avisos.push("Personas: falta correr 35_personas_bamboo.sql");
+  else {
+    const fuera = (viejosEmp ?? []).filter((r: any) => !r.left_at && !enAlcance.includes(r.bamboo_id)).map((r: any) => r.bamboo_id);
+    if (fuera.length) {
+      const { error } = await db.from("bamboo_employees").update({ left_at: hoy, supervisor_id: null, photo_hash: null, photo_checked_at: null }).in("bamboo_id", fuera);
+      if (error) throw new Error(error.message);
+      await db.from("bamboo_days").delete().in("bamboo_id", fuera).gt("day", hoy).eq("hours", 0);   // días futuros que ya no va a trabajar
+      await db.storage.from("fotos").remove(fuera.map((b: string) => `${b}.jpg`)).catch(() => {});
+    }
+    try { novedades = await sincronizarPersonas(db, api, { personas, emps, rules, hoy, yo, personaDe, enAlcance: ids.map((id) => ({ id, nombre: equipo.get(id).displayName })) }, avisos); }
+    catch (e) { avisos.push(`Personas: ${(e as Error).message}`); }
+  }
   let fotos = 0;
   try { fotos = await sincronizarFotos(db, api, enAlcance, avisos); } catch (e) { avisos.push(`Fotos: ${(e as Error).message}`); }
 
@@ -971,7 +1082,7 @@ export async function sincronizar(db: any, api: Api, opts: { aiKey?: string; aiM
   const conAlertasMes = pendientesEn((d) => d.startsWith(mesRef));
   return {
     personas: ids.length, dias: dayRows.length, desde: ini, hasta: fin, semana: lunes, con_alertas: conAlertas, con_alertas_mes: conAlertasMes, ia: iaEstado,
-    incidencias, fotos, avisos, enlaces: reporte, segundos: Math.round((Date.now() - t0) / 100) / 10,
+    incidencias, fotos, novedades, avisos, enlaces: reporte, segundos: Math.round((Date.now() - t0) / 100) / 10,
   };
 }
 

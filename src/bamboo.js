@@ -237,7 +237,7 @@ export function HorasView() {
 }
 
 export function SyncButton() {
-  const { api, reloadBamboo } = useApp();
+  const { api, reload, reloadBamboo } = useApp();
   const [busy, setBusy] = useState(false);
   const run = async () => {
     setBusy(true);
@@ -246,7 +246,7 @@ export function SyncButton() {
       toast(r?.message ? t("Listo: {m}", { m: srv(r.message) }) : t("Listo"));
       if (r?.stats?.avisos?.length) toast(r.stats.avisos[0], "bad");
     } catch (x) { toast(x.message, "bad"); }
-    await reloadBamboo();
+    await Promise.all([reloadBamboo(), reload()]);   // Cambio 52: también cambian las personas
     setBusy(false);
   };
   return html`<button class="primary" disabled=${busy} onClick=${run}>${busy ? html`<span class="spinner" aria-hidden="true"></span>${t("Actualizando… (hasta 1 min)")}` : t("Actualizar desde Bamboo")}</button>`;
