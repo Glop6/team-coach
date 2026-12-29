@@ -133,6 +133,12 @@ const EXACTAS = {
   "Esa ficha ya está vinculada a otra persona de Bamboo.": "That person is already linked to someone else in Bamboo.",
   "Para que sea líder hay que elegir un grupo.": "To make them a lead, choose a group.",
   "Esta novedad ya no existe. Recarga la página.": "This item no longer exists. Reload the page.",
+  "No hay feriados para cargar.": "There are no holidays to load.",
+  "El archivo tiene demasiados feriados.": "The file has too many holidays.",
+  "Hay feriados sin país, fecha o nombre.": "Some holidays are missing a country, date or name.",
+  "Todos esos feriados ya estaban cargados.": "All of those holidays were already loaded.",
+  "Esta carga ya se deshizo.": "This upload was already undone.",
+  "No pude leer el archivo. Tiene que ser un .xlsx (en Google Sheets: Archivo → Descargar → Microsoft Excel).": "Couldn't read the file. It must be an .xlsx (in Google Sheets: File → Download → Microsoft Excel).",
   "Tu acceso está desactivado.": "Your access is disabled.",
 };
 

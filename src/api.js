@@ -126,7 +126,9 @@ export function createApi() {
         out.rules = { holidays, config, choices, moves };
         if (admin) {
           const [schedules, excluded, changes] = await Promise.all([suave("rule_schedules"), suave("rule_excluded"), suave("rule_changes", "at")]);
-          Object.assign(out.rules, { schedules, excluded, changes: changes.slice(0, 200) });
+          // Cambio 53: cargas de feriados desde archivo. null = falta correr el SQL 36
+          const cargas = await sb.from("rule_holiday_batches").select("*").order("at", { ascending: false }).limit(10).then(({ data, error }) => (error ? null : data ?? []));
+          Object.assign(out.rules, { schedules, excluded, cargas, changes: changes.slice(0, 200) });
         }
         return out;
       } catch (e) {

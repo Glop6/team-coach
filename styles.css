@@ -1030,3 +1030,18 @@ details.omitted ul { margin: 0.4rem 0 0; padding-left: 1.1rem; }
 .nov-campos select, .nov-campos input { width: 100%; }
 .nov-lider { flex: 1 1 8rem; align-self: center; }
 .nov-acc { align-items: center; gap: 0.6rem; }
+
+/* Cambio 53: carga masiva de feriados */
+.fc-barra { margin: 0.8rem 0 1rem; display: grid; gap: 0.5rem; }
+.fc-barra .row { align-items: center; }
+.fc-total { margin: 0; }
+.fc .hb-group { margin: 0; }
+.fc .hb-group > summary { display: flex; align-items: center; justify-content: flex-start; gap: 0.4rem; flex-wrap: wrap; }
+.fc .tbl td { padding: 0.4rem 0.6rem; }
+.fc .tbl td:first-child { width: 13rem; }
+.fc .tbl tr.off { opacity: 0.6; }
+.fc-pais { display: block; margin: 0.5rem 0.8rem; }
+@media (max-width: 640px) {
+  .fc .tbl tr { display: grid; padding: 0.5rem 0.7rem; border-bottom: 1px solid var(--line); }
+  .fc .tbl td, .fc .tbl td:first-child { display: block; width: auto; border: 0; padding: 0.1rem 0; }
+}

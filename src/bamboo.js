@@ -8,6 +8,7 @@ import { h } from "preact";
 import { useState, useMemo } from "preact/hooks";
 import htm from "htm";
 import { useApp, t, toast, Modal, Empty, Busy, PersonLink, getLang, srv, Tx, txAhora } from "./app.js";
+import { CargaFeriados } from "./feriados_carga.js";
 
 const html = htm.bind(h);
 
@@ -42,14 +43,14 @@ let _now = null;                                          // para pruebas: windo
 const nowLocal = () => _now ?? (typeof window !== "undefined" && window.__TC_NOW ? Date.parse(window.__TC_NOW + "Z") : Date.now() + TZ * 3600000);
 export const hoyLocal = () => iso(new Date(nowLocal()));
 const mini = (s) => getLang() === "en" ? `${MESES()[Number(s.slice(5, 7)) - 1].slice(0, 3)} ${Number(s.slice(8, 10))}` : `${Number(s.slice(8, 10))} ${MESES()[Number(s.slice(5, 7)) - 1].slice(0, 3)}`;
-const larga = (s) => getLang() === "en" ? `${DIAS()[weekday(s)]}, ${MESES()[Number(s.slice(5, 7)) - 1]} ${Number(s.slice(8, 10))}` : `${DIAS()[weekday(s)]} ${Number(s.slice(8, 10))} de ${MESES()[Number(s.slice(5, 7)) - 1]}`;
+export const larga = (s) => getLang() === "en" ? `${DIAS()[weekday(s)]}, ${MESES()[Number(s.slice(5, 7)) - 1]} ${Number(s.slice(8, 10))}` : `${DIAS()[weekday(s)]} ${Number(s.slice(8, 10))} de ${MESES()[Number(s.slice(5, 7)) - 1]}`;
 export const fmtH = (x) => {
   const v = Math.round((Number(x) + Number.EPSILON) * 100) / 100;
   return Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
 };
 // La info viene del servidor en español ("Paraguay · Horario jue a lun"): se traduce al mostrar
 const norm = (s) => String(s ?? "").trim().toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ");
-const titulo = (s) => String(s ?? "").replace(/\b\w/g, (c) => c.toUpperCase());
+export const titulo = (s) => String(s ?? "").replace(/\b\w/g, (c) => c.toUpperCase());
 const hace = (ts) => {
   if (!ts) return "";
   const m = Math.round((Date.now() - Date.parse(ts)) / 60000);
@@ -704,7 +705,8 @@ function Feriados() {
   const [abierto, setAbierto] = useState(null);
   const [nuevoPais, setNuevoPais] = useState("");
   const [todos, setTodos] = useState(false);
-  const anio = hoyLocal().slice(0, 4);
+  const anio = hoyLocal().slice(0, 4), prox = String(Number(anio) + 1);
+  const conProx = rows.some((r) => r.day.startsWith(prox));   // Cambio 53: el año siguiente, apenas se carga
   const gente = new Map();
   for (const e of bamboo.employees ?? []) if (e.country && e.supervisor_id) {      // sin contar a Gus
     if (!gente.has(e.country)) gente.set(e.country, []);
@@ -715,17 +717,21 @@ function Feriados() {
   const paises = [...new Set([...gente.keys(), ...porPais.keys()])].sort((a, b) => (gente.get(b)?.length ?? 0) - (gente.get(a)?.length ?? 0) || a.localeCompare(b));
   return html`<div class="block-s">
     <p class="muted">${t("Feriados del calendario corporativo (pestaña Global Holidays). Cada persona usa los de su país en Bamboo. Medio día = se esperan 4 h.")}</p>
-    <table class="tbl hb-paises"><thead><tr><th>${t("País")}</th><th class="right">${t("Personas")}</th><th class="right">${t("Feriados {y}", { y: anio })}</th><th></th></tr></thead>
+    <${CargaFeriados} />
+    <table class="tbl hb-paises"><thead><tr><th>${t("País")}</th><th class="right">${t("Personas")}</th><th class="right">${t("Feriados {y}", { y: anio })}</th>${conProx && html`<th class="right">${t("Feriados {y}", { y: prox })}</th>`}<th></th></tr></thead>
       <tbody>${paises.filter((p) => todos || gente.has(p) || abierto === p).map((p) => {
         const fs = (porPais.get(p) ?? []).sort((a, b) => a.day.localeCompare(b.day));
         const n = gente.get(p)?.length ?? 0;
-        const delAnio = fs.filter((f) => f.day.startsWith(anio));
-        const nReg = delAnio.filter((f) => f.region).length;
-        const nAnio = delAnio.length - nReg + (nReg ? 1 : 0);      // con regionales: nacionales + 1 por persona
+        const contar = (y) => {
+          const del = fs.filter((f) => f.day.startsWith(y)), nReg = del.filter((f) => f.region).length;
+          return { nac: del.length - nReg, nReg, total: del.length - nReg + (nReg ? 1 : 0) };      // con regionales: nacionales + 1 por persona
+        };
+        const celda = (c) => html`<td class="right" title=${c.nReg ? t("{n} nacionales + 1 regional (de {r} opciones)", { n: c.nac, r: c.nReg }) : ""}>${c.total}${c.nReg ? html` <span class="small muted">(${c.nac} + 1)</span>` : ""}</td>`;
+        const este = contar(anio), nAnio = este.total;
         return html`<tr key=${p} class=${n && !nAnio ? "hb-alert" : ""}><td><strong>${titulo(p)}</strong>${n && !nAnio ? html` <span class="pill hb-bad">${t("sin feriados")}</span>` : ""}</td>
-          <td class="right" title=${(gente.get(p) ?? []).join(", ")}>${n}</td><td class="right" title=${nReg ? t("{n} nacionales + 1 regional (de {r} opciones)", { n: delAnio.length - nReg, r: nReg }) : ""}>${nAnio}${nReg ? html` <span class="small muted">(${delAnio.length - nReg} + 1)</span>` : ""}</td>
+          <td class="right" title=${(gente.get(p) ?? []).join(", ")}>${n}</td>${celda(este)}${conProx && celda(contar(prox))}
           <td class="right"><button class="link small" onClick=${() => setAbierto(abierto === p ? null : p)}>${abierto === p ? t("Cerrar") : t("Ver y editar")}</button></td></tr>
-          ${abierto === p && html`<tr><td colspan="4"><${FeriadosPais} pais=${p} fs=${fs} gente=${gente.get(p) ?? []} /></td></tr>`}`;
+          ${abierto === p && html`<tr><td colspan=${conProx ? 5 : 4}><${FeriadosPais} pais=${p} fs=${fs} gente=${gente.get(p) ?? []} /></td></tr>`}`;
       })}</tbody></table>
     ${paises.some((p) => !gente.has(p)) && html`<p class="small"><button class="link small" onClick=${() => setTodos(!todos)}>${todos ? t("Mostrar solo países con personas") : t("Mostrar también países sin personas ({n})", { n: paises.filter((p) => !gente.has(p)).length })}</button></p>`}
     <form class="row mt" onSubmit=${(e) => { e.preventDefault(); if (nuevoPais.trim()) { setAbierto(norm(nuevoPais)); setNuevoPais(""); } }}>
