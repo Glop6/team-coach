@@ -154,7 +154,7 @@ export function feriadosPersona(rules: Rules, eid: string, pais: string | null):
   if (reg && Object.keys(reg).length) {
     const eleccion = rules.elecciones?.get(eid);
     const regiones = [...new Set(Object.values(reg).map((x) => x[2]))];
-    const region = eleccion && regiones.includes(eleccion.region) ? eleccion.region : rules.regionDefault?.[pais];   // Cambio 53: sin ciudad por defecto ni elegida, ningún regional
+    const region = eleccion && regiones.includes(eleccion.region) ? eleccion.region : (rules.regionDefault?.[pais] ?? regiones[0]);
     for (const [f, [nombre, frac, r]] of Object.entries(reg)) {
       if (r !== region) continue;
       const quien = eleccion && eleccion.region === region && eleccion.por ? ` (ciudad elegida en Reglas por ${eleccion.por}${eleccion.cuando ? ", " + fechaMini(eleccion.cuando.slice(0, 10)) : ""})` : "";

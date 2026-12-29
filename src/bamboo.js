@@ -845,7 +845,7 @@ export function feriadosDe(rules, e, anio) {
   const regiones = [...new Set(delPais.map((h) => h.region).filter(Boolean))];
   const defs = Object.fromEntries((rules?.config ?? []).map((c) => [c.key, c.value])).default_regions ?? {};
   const eleccion = (rules?.choices ?? []).find((c) => c.bamboo_id === e.bamboo_id) ?? null;
-  const region = regiones.length ? (eleccion && regiones.includes(eleccion.region) ? eleccion.region : (defs[e.country] && regiones.includes(defs[e.country]) ? defs[e.country] : null)) : null;   // Cambio 53: sin ciudad por defecto ni elegida, ningún regional
+  const region = regiones.length ? (eleccion && regiones.includes(eleccion.region) ? eleccion.region : (defs[e.country] && regiones.includes(defs[e.country]) ? defs[e.country] : regiones[0])) : null;
   const movidas = (rules?.moves ?? []).filter((m) => m.bamboo_id === e.bamboo_id);
   const lista = delPais.filter((h) => !h.region || h.region === region).map((h) => {
     const m = movidas.find((x) => x.original_day === h.day);
@@ -869,12 +869,11 @@ function FeriadosEquipo() {
   const paises = new Map();
   for (const e of gente) { const k = e.country || ""; if (!paises.has(k)) paises.set(k, []); paises.get(k).push(e); }
   const orden = [...paises.keys()].sort((a, b) => paises.get(b).length - paises.get(a).length || a.localeCompare(b));
-  const tieneDefecto = (pais) => !!(rules.config ?? []).find((c) => c.key === "default_regions")?.value?.[pais];
   const hecho = async (msg) => { toast(msg ?? t("Guardado. Se verá en Horas en la próxima actualización.")); await reloadBamboo(); api.requestSync?.(); };
   const cambiarCiudad = async (e, region, info) => {
     try {
       const defs = Object.fromEntries((rules.config ?? []).map((c) => [c.key, c.value])).default_regions ?? {};
-      if (!region || (region === defs[e.country] && info.eleccion)) await api.removeWhere("holiday_choices", { bamboo_id: e.bamboo_id });
+      if (region === defs[e.country] && info.eleccion) await api.removeWhere("holiday_choices", { bamboo_id: e.bamboo_id });
       else await api.upsert("holiday_choices", [{ bamboo_id: e.bamboo_id, region }]);
       await hecho();
     } catch (x) { toast(x.message, "bad"); }
@@ -906,7 +905,6 @@ function FeriadosEquipo() {
               <td><strong>${e.full_name}</strong>${yo && html` <span class="pill">${t("tú")}</span>`}${!puede(e) && html`<div class="small muted">${t("Lo cambia tu líder o Gus")}</div>`}</td>
               ${conRegion && html`<td>
                 <select class="mini" value=${info.region ?? ""} disabled=${!puede(e)} onChange=${(ev) => cambiarCiudad(e, ev.target.value, info)}>
-                  ${(!info.region || !tieneDefecto(e.country)) && html`<option value="">${t("Ninguna (sin feriado regional)")}</option>`}
                   ${info.regiones.map((r) => html`<option value=${r}>${r}</option>`)}
                 </select>
                 <div class="small muted">${regDia ? `${mini(regDia.day)} · ` : ""}${info.porDefecto ? t("por defecto") : t("elegida por {p}, {d}", { p: info.eleccion.changed_by_name ?? "—", d: mini(String(info.eleccion.changed_at).slice(0, 10)) })}</div>

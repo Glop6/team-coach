@@ -116,7 +116,7 @@ function VistaPrevia({ archivo, onClose }) {
             <option value="no">${t("No cargar este bloque")}</option></select></label>`}
           <table class="tbl small"><tbody>${g.filas.map((f) => html`<${Fila} key=${f.k} f=${f} g=${g} valor=${eleccion[f.k] ?? f.aplica} falta=${!aplicaDe(f)} ciudad=${ciudad[f.k] ?? ""}
             onAplica=${(v) => setEleccion({ ...eleccion, [f.k]: v })} onCiudad=${(v) => setCiudad({ ...ciudad, [f.k]: v })} />`)}</tbody></table>
-          ${g.pais && g.pais !== "bolivia" && x.regionales > 0 && html`<p class="small muted">${t("Fuera de Bolivia, un feriado regional solo aplica a quien le elijas esa ciudad en Feriados por persona.")}</p>`}
+          ${g.pais && g.pais !== "bolivia" && x.regionales > 0 && html`<p class="small muted">${t("Este país puede no tener ciudad por defecto: en ese caso, quien no tenga ciudad elegida toma el regional de la primera ciudad cargada. Se cambia en Feriados por persona.")}</p>`}
         </details>`;
       })}
       ${r.ignoradas.length > 0 && html`<details class="small"><summary>${t("Filas ignoradas ({n})", { n: r.ignoradas.length })}</summary><ul class="hb-list">${r.ignoradas.map((i) => html`<li>${t("Fila {n}", { n: i.n })}: ${i.txt}</li>`)}</ul></details>`}
