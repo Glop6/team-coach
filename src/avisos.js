@@ -85,6 +85,7 @@ const TIPOS = () => [
   ["coverage", t("Mañana estás en coverage"), t("El día anterior a las 17:00, con sonido, y en el resumen del día")],
   ["coverage_cambio", t("Cambios en tu coverage"), t("Al instante, sin sonido")],
   ["coverage_feriado", t("Feriados y coverage"), t("Al instante, sin sonido")],
+  ["prioridades", t("Cambios en tus prioridades"), t("Al instante, sin sonido")],
   ["daily", t("Lead de la semana"), t("El jueves anterior")],
   ["coverage_gestion", t("Gestión del coverage: choques y cierre de mes"), t("Al instante, sin sonido"), "asigna"],
   ["feedback", t("Feedback nuevo"), t("Al instante, sin sonido"), "admin"],

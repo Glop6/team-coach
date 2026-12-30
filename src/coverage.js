@@ -9,11 +9,15 @@ import htm from "htm";
 import { useApp, t, toast, getLang, fmtDate, today, Modal, Avatar, Empty, Busy } from "./app.js";
 import { sumar, diaSemana, lunesDe } from "./coverage_archivo.js";
 import { CargaCoverage, CargaDailies } from "./coverage_carga.js";
+import { areaTxt, SIN_CAPACIDAD } from "./areas_archivo.js";
+import { Prioridades, AvisoPrioridades, filaDe } from "./areas.js";
 
 const html = htm.bind(h);
 export const DAILIES = { lp: "LP Build + Postings", ss: "Site Services" };
 export const PROYECTOS = ["lp", "ss", "seo", "cw", "otros"];
-export const proyectoTxt = (k) => ({ lp: "LPs", ss: "Site Services", seo: "SEO", cw: "Copywriting", otros: t("Otros") })[k];
+// Cambio 58: orden de las áreas en la capacidad (las de la tabla y los proyectos de quien no está en ella)
+export const CAPACIDAD = ["lp", "ss", "post", "sne", "sonic", "seo", "design", "ops", "cw", "audit", "otros"];
+export const proyectoTxt = (k) => ({ seo: "SEO", cw: "Copywriting", otros: t("Otros") })[k] ?? areaTxt(k);
 
 const loc = () => (getLang() === "en" ? "en-US" : "es-BO");
 const fecha = (d, o) => new Date(d + "T12:00:00").toLocaleDateString(loc(), o);
@@ -50,32 +54,55 @@ export function indice(cov) {
   const fuera = porDia(cov.fuera), feriados = porDia(cov.feriados);
   const metas = new Map((cov.metas ?? []).map((m) => [m.day, m.meta]));
   const proyecto = new Map(cov.proyectos.map((p) => [p.person_id, p.proyecto]));
+  // Cambio 58: manda el área primaria de la tabla; el proyecto confirmado a mano vale solo para quien no está en ella
+  const enTabla = new Map((cov.areas?.primarias ?? []).map((a) => [a.person_id, a.claves]));
+  const primarias = new Map([...[...proyecto].map(([id, k]) => [id, [k]]), ...enTabla]);
+  const areas = new Map((cov.puede ? cov.areas?.filas ?? [] : []).filter((f) => f.person_id).map((f) => [f.person_id, f.areas.map((c) => c.k)]));
   // Primer nombre; si dos personas lo comparten, con la inicial del apellido. Sin apodos: no todos los conocen
   const base = (p) => p.full_name.split(" ")[0];
   const veces = {};
   for (const p of cov.gente) veces[base(p)] = (veces[base(p)] ?? 0) + 1;
   const corto = (id) => { const p = gente.get(id); if (!p) return "—"; const ape = p.full_name.split(" ")[1]; return veces[base(p)] > 1 && ape ? `${base(p)} ${ape[0]}.` : base(p); };
-  const ix = { gente, dias, fuera, feriados, metas, proyecto, corto, completo, conPto: (id, d) => fuera.get(d)?.get(id) ?? null, feriadoDe: (id, d) => feriados.get(d)?.get(id) ?? null, enCoverage: (id, d) => !!dias.get(d)?.todos.includes(id) };
+  const ix = { gente, dias, fuera, feriados, metas, proyecto, enTabla, primarias, areas, corto, completo, conPto: (id, d) => fuera.get(d)?.get(id) ?? null, feriadoDe: (id, d) => feriados.get(d)?.get(id) ?? null, enCoverage: (id, d) => !!dias.get(d)?.todos.includes(id) };
   cache.set(cov, ix);
   return ix;
 }
 
 export const hayCoverage = (ctx) => !!ctx.cov?.available;
 
-/** Capacidad de un día: por proyecto, cuántas personas hay disponibles. Quien está en coverage ese día trabaja aunque sea su feriado. */
+/** Capacidad de un día: por área, cuántas personas hay disponibles. Quien está en coverage ese día trabaja aunque sea su feriado.
+ *  total, disp, pct y baja cuentan solo el área primaria. otras = disponibles que la tienen de 2.ª, 3.ª y 4.ª, y respaldo, quiénes
+ *  son (solo para quien gestiona: los demás no reciben la tabla completa). */
 export function capacidad(ix, day, umbral) {
   const out = {};
-  for (const [id, pr] of ix.proyecto) {
+  const de = (k) => (out[k] ??= { total: 0, disp: 0, otras: [0, 0, 0], respaldo: [] });
+  const libre = (id) => 1 - Math.min(1, Number(ix.conPto(id, day)?.ausente ?? 0) + (ix.enCoverage(id, day) ? 0 : Number(ix.feriadoDe(id, day)?.fraccion ?? 0)));
+  for (const [id, ks] of ix.primarias) {
     if (!ix.gente.get(id)?.activa) continue;
-    const x = (out[pr] ??= { total: 0, disp: 0 });
-    x.total++;
-    x.disp += 1 - Math.min(1, Number(ix.conPto(id, day)?.ausente ?? 0) + (ix.enCoverage(id, day) ? 0 : Number(ix.feriadoDe(id, day)?.fraccion ?? 0)));
+    for (const k of ks) if (!SIN_CAPACIDAD.includes(k)) { const x = de(k); x.total++; x.disp += libre(id); }
   }
-  for (const x of Object.values(out)) { x.pct = Math.round((100 * x.disp) / x.total); x.baja = x.pct < umbral; }
+  for (const [id, celdas] of ix.areas) {
+    if (!ix.gente.get(id)?.activa) continue;
+    const n = libre(id), vistas = new Set(celdas[0]);   // un área repetida cuenta una vez, en su mejor lugar
+    celdas.slice(1).forEach((ks, i) => { for (const k of ks) if (!vistas.has(k) && !SIN_CAPACIDAD.includes(k)) { vistas.add(k); const x = de(k); x.otras[i] += n; if (n > 0) x.respaldo.push({ id, i, n }); } });
+  }
+  for (const x of Object.values(out)) {
+    x.pct = x.total ? Math.round((100 * x.disp) / x.total) : null; x.baja = x.total > 0 && x.pct < umbral;
+    x.respaldo.sort((a, b) => a.i - b.i || ix.completo(a.id).localeCompare(ix.completo(b.id)));
+  }
   return out;
 }
 export const umbralDe = (ctx) => Number(ctx.cov?.umbral ?? 80);
 export const num = (n) => String(Math.round(n * 10) / 10);
+/** "Site Services: 9 primarios disponibles (de 12), 3 secundarios, 2 terciarios, 1 cuaternario" */
+function capTxt(k, x) {
+  const uno = [t("1 secundario"), t("1 terciario"), t("1 cuaternario")], varios = ["{n} secundarios", "{n} terciarios", "{n} cuaternarios"];
+  return [`${proyectoTxt(k)}: ${!x.total ? t("nadie de primaria") : x.disp === 1 ? t("1 primario disponible (de {t})", { t: x.total }) : t("{n} primarios disponibles (de {t})", { n: num(x.disp), t: x.total })}`,
+    ...x.otras.map((n, i) => (n ? (n === 1 ? uno[i] : t(varios[i], { n: num(n) })) : null)).filter(Boolean)].join(", ");
+}
+const respaldoTxt = (ix, x) => (x.respaldo.length ? t("Respaldo disponible: {n}", { n: x.respaldo.map((r) => ix.completo(r.id) + (r.n < 1 ? " (½)" : "")).join(", ") }) : t("Sin respaldo disponible"));
+/** Detalle por área (solo quien gestiona): frase completa y, si está baja, quién puede apoyar. */
+const CapDetalle = ({ ix, cap, solo }) => html`<ul class="cv-capdet">${CAPACIDAD.filter((k) => cap[k] && (!solo || solo(cap[k]))).map((k) => html`<li key=${k} class=${cap[k].baja ? "baja" : ""}>${capTxt(k, cap[k])}${cap[k].baja ? html`<div class="small">${respaldoTxt(ix, cap[k])}</div>` : ""}</li>`)}</ul>`;
 
 const Foto = ({ p, size = "sm" }) => html`<${Avatar} person=${p} group=${{ color: p?.color ?? "#64748b" }} size=${size} />`;
 const Persona = ({ p, extra }) => html`<span class="cv-persona"><${Foto} p=${p} /><span>${p?.full_name ?? "—"}${extra}</span></span>`;
@@ -120,7 +147,7 @@ export function InicioCoverage() {
   const ix = indice(ctx.cov), m = misDatos(ctx, ix, hoy);
   const lunes = diaSemana(hoy) >= 5 ? sumar(lunesDe(hoy), 7) : lunesDe(hoy);
   const leads = ctx.cov.dailies.filter((d) => d.semana === lunes);
-  if (!ctx.cov.dias.length && !leads.length) return null;
+  if (!ctx.cov.dias.length && !leads.length) return html`<${AvisoPrioridades} />`;
   return html`<div class="cv-inicio">
     <div class="cv-cards">
       <a class=${"cv-card" + (m.hoy?.todos.includes(m.yo) ? " mia" : "")} href=${"#/coverage/" + hoy}><span class="cv-k">${t("Hoy en coverage")}</span>
@@ -131,6 +158,7 @@ export function InicioCoverage() {
       ${leads.length > 0 && html`<div class="cv-card"><span class="cv-k">${diaSemana(hoy) >= 5 ? t("Lead de la próxima semana") : t("Lead de la semana")}</span>
         ${["lp", "ss"].map((k) => leads.find((d) => d.daily === k)).filter(Boolean).map((d) => html`<span class="cv-lead" key=${d.daily}><${Foto} p=${ix.gente.get(d.person_id)} /><span><b>${d.person_id === m.yo ? t("Tú") : ix.completo(d.person_id)}</b><span class="small muted">${DAILIES[d.daily]}</span></span></span>`)}</div>`}
     </div>
+    <${AvisoPrioridades} />
     <${MisFeriados} />
     <${MiDailyConPto} />
   </div>`;
@@ -211,7 +239,7 @@ export function CoverageView({ id }) {
   const cerrar = () => { setDia(null); if (valido) history.replaceState(null, "", "#/coverage"); };
   return html`<section class="page cv">
     <header class="page-head"><div><h1>Coverage</h1><p class="muted">${t("Quién cubre cada día, quién está fuera y con cuánta gente contamos.")}</p></div>
-      ${cov.puede && html`<div class="row"><button class="primary" onClick=${() => setModal("carga")}>${t("Cargar Excel")}</button><a class="btn" href="#/coverage-cliente">${t("Vista para el cliente")}</a></div>`}</header>
+      ${cov.puede && html`<div class="row"><button class="primary" onClick=${() => setModal("carga")}>${t("Cargar Excel")}</button><a class="btn" href="#/coverage-areas">${t("Tabla de áreas")}</a><a class="btn" href="#/coverage-cliente">${t("Vista para el cliente")}</a></div>`}</header>
     <${Tarjetas} ix=${ix} hoy=${hoy} />
     <${MisFeriados} />
     <${MiDailyConPto} />
@@ -303,7 +331,7 @@ function DetalleDia({ day, onClose }) {
             ${cov.puede && html`<span class="cv-acc"><button class="small" onClick=${() => setCambio({ tipo: "intercambiar", persona: id })}>${t("Intercambiar")}</button><button class="small" onClick=${() => setCambio({ tipo: "reemplazar", persona: id })}>${id === x.ic ? t("Cambiar IC") : t("Reemplazar")}</button></span>`}</li>`; })}</ul>`
       : html`<${Empty}>${x?.motivo ? t("Sin coverage: {m}", { m: x.motivo }) : t("Sin coverage cargado para este día.")}<//>`}
     ${!cambio && html`${fuera.length > 0 && html`<h3 class="mt">${t("Fuera ese día")}</h3><ul class="cv-lista">${fuera.map((f) => html`<li key=${f.person_id}><${Persona} p=${ix.gente.get(f.person_id)} /><span class="small muted">PTO${Number(f.ausente) < 1 ? ` · ${t("medio día")}` : ""}${f.tardio ? html` <span class="pill hb-warn">${t("tardío")}</span>` : ""}</span></li>`)}</ul>`}
-      ${Object.keys(cap).length > 0 && html`<h3 class="mt">${t("Personas disponibles")}</h3><div class="pulse">${PROYECTOS.filter((k) => cap[k]).map((k) => html`<span key=${k} class=${"pulse-item" + (cap[k].baja ? " alert" : "")}>${proyectoTxt(k)} <strong>${num(cap[k].disp)}</strong>/${cap[k].total}</span>`)}</div>`}`}
+      ${Object.keys(cap).length > 0 && html`<h3 class="mt">${t("Personas disponibles")}</h3>${ix.areas.size ? html`<${CapDetalle} ix=${ix} cap=${cap} />` : html`<div class="pulse">${CAPACIDAD.filter((k) => cap[k]).map((k) => html`<span key=${k} class=${"pulse-item" + (cap[k].baja ? " alert" : "")}>${proyectoTxt(k)} <strong>${num(cap[k].disp)}</strong>/${cap[k].total}</span>`)}</div>`}`}`}
   <//>`;
 }
 export const difTxt = (d) => (d > 0 ? (d === 1 ? t("falta 1") : t("faltan {n}", { n: d })) : d === -1 ? t("sobra 1") : t("sobran {n}", { n: -d }));
@@ -350,17 +378,20 @@ function CapacidadMes({ ix, mes, hoy, onDia, onProyectos }) {
   const { cov } = ctx, umbral = umbralDe(ctx);
   const dias = habilesDe(mes);
   const caps = useMemo(() => dias.map((d) => capacidad(ix, d, umbral)), [ix, mes, umbral]);
-  const pr = PROYECTOS.filter((k) => caps[0]?.[k]);
-  const sin = cov.gente.filter((p) => p.activa && !ix.proyecto.has(p.id)).length;
+  const pr = CAPACIDAD.filter((k) => caps[0]?.[k]?.total);
+  const sin = cov.gente.filter((p) => p.activa && !ix.primarias.has(p.id)).length;
+  const otras = ix.areas.size > 0;   // Cambio 58: secundarios, terciarios y cuaternarios
+  const bajos = otras ? dias.map((d, i) => ({ d, cap: caps[i] })).filter(({ d, cap }) => d >= hoy && (!ix.dias.get(d) || ix.dias.get(d).todos.length) && Object.values(cap).some((x) => x.baja)) : [];
   const tardios = cov.puede ? cov.fuera.filter((f) => f.tardio && f.day.startsWith(mes)) : [];
   const porPersona = new Map();
   for (const f of tardios) porPersona.set(f.person_id, [...(porPersona.get(f.person_id) ?? []), f.day]);
   if (!pr.length && !cov.puede) return null;
   return html`<section class="block"><div class="row between"><h2>${t("Capacidad por proyecto")}</h2>${cov.puede && html`<button class="small" onClick=${onProyectos}>${t("Proyecto de cada persona")}${sin ? ` (${t("{n} sin confirmar", { n: sin })})` : ""}</button>`}</div>
-    ${pr.length ? html`<p class="small muted">${t("Personas disponibles cada día, sin contar PTO ni feriados. En rojo, menos del {p} %.", { p: umbral })}</p>
+    ${pr.length ? html`<p class="small muted">${t("Personas disponibles cada día, sin contar PTO ni feriados. En rojo, menos del {p} %.", { p: umbral })}${otras ? " " + t("El número grande cuenta solo a quienes la tienen como área primaria; debajo, secundarios · terciarios · cuaternarios.") : ""}</p>
       <div class="tbl-scroll"><table class="cv-cap"><thead><tr><th></th>${dias.map((d) => html`<th key=${d} class=${d === hoy ? "hoy" : ""}><span>${fecha(d, { weekday: "short" }).slice(0, 2)}</span>${Number(d.slice(8))}</th>`)}</tr></thead>
-        <tbody>${pr.map((k) => html`<tr key=${k}><th>${proyectoTxt(k)} <span class="muted small">${caps[0][k].total}</span></th>${dias.map((d, i) => html`<td key=${d} class=${ix.dias.get(d) && !ix.dias.get(d).todos.length ? "nada" : caps[i][k].baja ? "baja" : ""}><button onClick=${() => onDia(d)} aria-label=${`${proyectoTxt(k)}, ${diaCorto(d)}: ${num(caps[i][k].disp)}/${caps[i][k].total}`}>${num(caps[i][k].disp)}</button></td>`)}</tr>`)}</tbody></table></div>`
+        <tbody>${pr.map((k) => html`<tr key=${k}><th>${proyectoTxt(k)} <span class="muted small">${caps[0][k].total}</span></th>${dias.map((d, i) => html`<td key=${d} class=${ix.dias.get(d) && !ix.dias.get(d).todos.length ? "nada" : caps[i][k].baja ? "baja" : ""}><button onClick=${() => onDia(d)} title=${otras ? capTxt(k, caps[i][k]) + (caps[i][k].baja ? ". " + respaldoTxt(ix, caps[i][k]) : "") : undefined} aria-label=${otras ? `${diaCorto(d)}. ${capTxt(k, caps[i][k])}` : `${proyectoTxt(k)}, ${diaCorto(d)}: ${num(caps[i][k].disp)}/${caps[i][k].total}`}>${num(caps[i][k].disp)}${otras ? html`<small>${caps[i][k].otras.map(num).join("·")}</small>` : ""}</button></td>`)}</tr>`)}</tbody></table></div>`
       : html`<p class="muted small">${t("Confirma el proyecto de cada persona para ver la capacidad.")}</p>`}
+    ${bajos.length > 0 && html`<h3 class="mt">${t("Días con un área baja")}</h3><ul class="cv-lista cv-bajos">${bajos.map(({ d, cap }) => html`<li key=${d}><button class="link" onClick=${() => onDia(d)}>${diaCorto(d)}</button><${CapDetalle} ix=${ix} cap=${cap} solo=${(x) => x.baja} /></li>`)}</ul>`}
     ${porPersona.size > 0 && html`<div class="cv-tarde small"><b>${t("PTO aprobado tarde (con el mes ya empezado)")}</b>${[...porPersona].map(([id, ds]) => html`<span key=${id}>${ix.completo(id)}: ${ds.map((d) => fmtDate(d)).join(", ")}</span>`)}</div>`}
   </section>`;
 }
@@ -371,7 +402,7 @@ function Proyectos({ onClose }) {
   const [sug, setSug] = useState(null), [sel, setSel] = useState({}), [busy, setBusy] = useState(false), [umbral, setUmbral] = useState(cov.umbral);
   useEffect(() => { api.rpc("proyectos_sugeridos").then((r) => setSug(new Map((r ?? []).map((x) => [x.person_id, x]))), () => setSug(new Map())); }, []);
   if (!sug) return html`<${Modal} title=${t("Proyecto de cada persona")} onClose=${onClose}><${Busy} /><//>`;
-  const gente = cov.gente.filter((p) => p.activa);
+  const gente = cov.gente.filter((p) => p.activa && !ix.enTabla.has(p.id));   // Cambio 58: quien está en la tabla de áreas toma de ahí su proyecto
   const claro = (p) => (sug.get(p.id)?.pct ?? 0) >= 60;
   const valor = (p) => sel[p.id] ?? ix.proyecto.get(p.id) ?? (claro(p) ? sug.get(p.id).proyecto : "");
   const orden = [...gente].sort((a, b) => ix.proyecto.has(a.id) - ix.proyecto.has(b.id) || claro(a) - claro(b) || a.full_name.localeCompare(b.full_name));
@@ -385,6 +416,7 @@ function Proyectos({ onClose }) {
     } catch (x) { toast(x.message, "bad"); setBusy(false); }
   };
   return html`<${Modal} title=${t("Proyecto de cada persona")} onClose=${onClose} wide=${true}>
+    ${ix.enTabla.size > 0 && html`<p>${t("{n} personas toman su proyecto de la tabla de áreas. Aquí solo están las demás.", { n: ix.enTabla.size })} <a href="#/coverage-areas">${t("Abrir la tabla de áreas")}</a></p>`}
     <p class="small muted">${t("La sugerencia sale de los casos de los últimos 60 días en Rendimiento. Revisa y guarda.")}</p>
     <ul class="cv-lista cv-proy">${orden.map((p) => { const s = sug.get(p.id); return html`<li key=${p.id}><${Persona} p=${p} />
       <span class="small muted">${ix.proyecto.has(p.id) ? t("confirmado") : s ? html`${proyectoTxt(s.proyecto)} ${s.pct} %${!claro(p) ? html` <span class="pill hb-warn">${t("poco claro")}</span>` : ""}` : t("sin casos recientes")}</span>
@@ -475,11 +507,13 @@ export function MiEquipo({ person }) {
   const [eq, setEq] = useState(null);
   const listo = hayCoverage(ctx);
   useEffect(() => { if (listo) ctx.api.rpc("mi_equipo", { p_person: person.id }).then((r) => setEq(r ?? []), () => setEq([])); }, [person.id, listo]);
-  if (!eq?.length) return null;
+  const fila = filaDe(ctx, person.id), mia = ctx.me?.person_id === person.id;   // Cambio 58: sus prioridades
+  if (!eq?.length && !fila) return null;
   const color = ctx.cov.gente.find((p) => p.id === person.id)?.color;
   const Gente = ({ xs }) => html`<div class="cv-equipo">${xs.map((p) => html`<span key=${p.id}><${Foto} p=${{ ...p, color }} size="lg" />${p.full_name}</span>`)}</div>`;
-  const lid = eq.filter((p) => p.es_lider), comp = eq.filter((p) => !p.es_lider);
-  return html`<section class="block"><h2>${ctx.me?.person_id === person.id ? t("Mi equipo") : t("Su equipo")}</h2><div class="mi-card">
+  const lid = (eq ?? []).filter((p) => p.es_lider), comp = (eq ?? []).filter((p) => !p.es_lider);
+  return html`<section class="block"><h2>${mia ? t("Mi equipo") : t("Su equipo")}</h2><div class="mi-card">
+    ${fila && html`<${Prioridades} fila=${fila} mia=${mia} />`}
     ${lid.length > 0 && html`<h3>${lid.length === 1 ? t("Líder") : t("Líderes")}</h3><${Gente} xs=${lid} />`}
     ${comp.length > 0 && html`<h3 class=${lid.length ? "mt" : ""}>${t("Compañeros")}</h3><${Gente} xs=${comp} />`}</div></section>`;
 }

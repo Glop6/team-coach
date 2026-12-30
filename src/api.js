@@ -269,6 +269,12 @@ export function createApi() {
           sb.from("coverage_cargas").select("id,at,by_name,file_name,meses,dias,undone_at").order("at", { ascending: false }).limit(12).then(check),
           sb.from("coverage_cambios").select("*").order("at", { ascending: false }).limit(200).then(check),
         ]);
+        // Cambio 58: tabla de áreas. La base entrega a cada quien solo lo suyo; el área primaria, a todos. Sin el SQL 41 queda en null.
+        try {
+          const [primarias, filas, cambios] = await Promise.all([this.rpc("areas_primarias"), todo(() => sb.from("persona_areas").select("*").order("orden").order("id")),
+            puede ? sb.from("areas_cambios").select("*").order("id", { ascending: false }).limit(200).then(check) : []]);
+          out.areas = { primarias: primarias ?? [], filas, cambios };
+        } catch (_) { out.areas = null; }
         return out;
       } catch (e) { return { available: false, error: e.message }; }
     },
