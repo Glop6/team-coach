@@ -1261,3 +1261,7 @@ p > .cv-fer { margin-left: 0; }
 .rl .filters { align-items: center; } .rl .n { text-align: right; font-variant-numeric: tabular-nums; } .rl .nowrap { white-space: nowrap; }
 .rl-tabla tr.rl-cero td { background: var(--hb-warn-bg); } .rl-tabla tr.rl-cero td:last-child { color: var(--hb-warn); }
 .rl-previa { max-height: 50vh; overflow: auto; } .rl-previa input[type="date"] { width: auto; }
+
+/* Cambio 61: ajustes de la vista del cliente */
+.cvc-aj { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; display: grid; gap: 6px; max-height: 40vh; overflow: auto; }
+.cvc-aj-p li { display: flex; align-items: center; gap: 8px; } .cvc-aj-p li span { flex: 1; }

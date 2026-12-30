@@ -2,16 +2,19 @@
 //  Cambio 57: vista de coverage para el cliente (solo admin y quienes asignan)
 //  Siempre en inglés y en claro. PDF: diálogo de impresión del navegador. Imagen: se dibuja en un canvas y se copia.
 //  Quien está fuera sale solo como "PTO", sin tipo ni motivo.
+//  Cambio 61: aparecen solo los grupos y personas que el admin marca en Ajustes (coverage_cliente_* en la base). Quien no está
+//  marcado no cuenta en nada de esta vista. Reputation Support tiene su recuadro de capacidad solo aquí.
 // =====================================================================
 import { h } from "preact";
-import { useState } from "preact/hooks";
+import { useState, useMemo } from "preact/hooks";
 import htm from "htm";
-import { useApp, t, toast, today, Busy, Empty } from "./app.js";
+import { useApp, t, toast, today, fmtDate, Busy, Empty, Modal } from "./app.js";
 import { diaSemana, lunesDe } from "./coverage_archivo.js";
 import { indice, capacidad, umbralDe, habilesDe, sumarMes, num, CAPACIDAD, hayCoverage } from "./coverage.js";
 
 const html = htm.bind(h);
-const NOMBRE = { lp: "LPs", ss: "Site Services", post: "Posting", sne: "SNE", sonic: "SONIC", seo: "SEO", design: "Design Grooming", ops: "MS Ops Support", audit: "Audit Agent" };
+const NOMBRE = { lp: "LPs", ss: "Site Services", post: "Posting", sne: "SNE", sonic: "SONIC", seo: "SEO", design: "Design Grooming", ops: "MS Ops Support", audit: "Audit Agent", rep: "Reputation Support" };
+const AREAS_CLIENTE = [...CAPACIDAD, "rep"];
 const LEYENDA = ["Capacity = people available per project, after PTO and holidays.", "Capacity counts primary people only; backup = team members trained to support that area."];
 /** Cambio 60: disponibles que tienen el área de 2.ª, 3.ª o 4.ª. No suman al porcentaje. */
 const respaldo = (x) => x.otras.reduce((a, n) => a + n, 0);
@@ -24,17 +27,18 @@ const cajasPorFila = (n) => (n <= 7 ? n : Math.ceil(n / 2));
 
 /** Todo lo que muestra la vista, ya calculado (lo usan la página y la imagen). */
 function resumenMes(ctx, mes) {
-  const ix = indice(ctx.cov), umbral = umbralDe(ctx);
+  const ix = indice(ctx.cov), umbral = umbralDe(ctx), solo = new Set(ctx.cov.cliente?.gente ?? []);
   const dias = habilesDe(mes).map((day) => {
-    const x = ix.dias.get(day), cap = capacidad(ix, day, umbral), hay = !!x?.todos.length;
-    return { day, hay, motivo: x?.motivo ?? null, ic: x?.ic ? ix.completo(x.ic) : null, personas: (x?.personas ?? []).map(ix.completo),
-      fuera: [...(ix.fuera.get(day)?.values() ?? [])].map((f) => ix.completo(f.person_id) + (Number(f.ausente) < 1 ? " (half day)" : "")).sort(),
+    const x = ix.dias.get(day), cap = capacidad(ix, day, umbral, { solo, sin: ["lead"] }), hay = !!x?.todos.some((id) => solo.has(id));
+    return { day, hay, motivo: x?.motivo ?? null, ic: x?.ic && solo.has(x.ic) ? ix.completo(x.ic) : null, personas: (x?.personas ?? []).filter((id) => solo.has(id)).map(ix.completo),
+      sinIc: hay && !!x.ic && !solo.has(x.ic), oculto: !hay && !!x?.todos.length,   // avisos internos: no salen en la vista
+      fuera: [...(ix.fuera.get(day)?.values() ?? [])].filter((f) => solo.has(f.person_id)).map((f) => ix.completo(f.person_id) + (Number(f.ausente) < 1 ? " (half day)" : "")).sort(),
       feriado: (ctx.bamboo?.rules?.holidays ?? []).some((f) => f.country === "bolivia" && !f.region && f.day === day),
-      cap, baja: hay ? CAPACIDAD.filter((k) => cap[k]?.baja) : [] };
+      cap, baja: hay ? AREAS_CLIENTE.filter((k) => cap[k]?.baja) : [] };
   });
   // El promedio y los días bajos cuentan solo días con coverage: los demás no se trabajan
   const con = dias.filter((d) => d.hay);
-  const pr = CAPACIDAD.filter((k) => dias[0]?.cap[k]?.total);
+  const pr = AREAS_CLIENTE.filter((k) => dias[0]?.cap[k]?.total);
   const media = (f) => (con.length ? con.reduce((a, d) => a + f(d), 0) / con.length : 0);
   const prom = pr.map((k) => ({ k, total: dias[0].cap[k].total, disp: media((d) => d.cap[k].disp), resp: media((d) => respaldo(d.cap[k])) })).map((x) => ({ ...x, pct: Math.round((100 * x.disp) / x.total) }));
   return { mes, titulo: en(mes + "-01", { month: "long", year: "numeric" }), dias, con, pr, prom, umbral, bajos: con.filter((d) => d.baja.length),
@@ -44,10 +48,11 @@ function resumenMes(ctx, mes) {
 export function ClienteView({ id }) {
   const ctx = useApp();
   const [mes, setMes] = useState(/^\d{4}-\d{2}$/.test(id ?? "") ? id : sumarMes(today().slice(0, 7), 1));
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(false), [ajustes, setAjustes] = useState(false);
   if (!ctx.cov) return html`<section class="page"><${Busy} /></section>`;
   if (!hayCoverage(ctx) || !ctx.cov.puede) return html`<section class="page"><${Empty}>${t("No tienes acceso a esta sección.")}<//></section>`;
-  const r = resumenMes(ctx, mes);
+  const r = resumenMes(ctx, mes), listo = ctx.cov.cliente?.gente.length > 0;
+  const sinIc = r.dias.filter((d) => d.sinIc), ocultos = r.dias.filter((d) => d.oculto), fechas = (ds) => ds.map((d) => fmtDate(d.day)).join(", ");
   const pdf = () => {
     const antes = document.title;
     document.title = `Coverage ${r.titulo}`;   // nombre sugerido del PDF
@@ -75,10 +80,15 @@ export function ClienteView({ id }) {
   return html`<section class="page cv-cliente">
     <header class="page-head no-print"><div><h1>${t("Vista para el cliente")}</h1><p class="muted">${t("Siempre en inglés. Revisa el mes y expórtalo.")} <a href="#/coverage">${t("Volver a Coverage")}</a></p></div>
       <div class="row"><button aria-label=${t("Mes anterior")} disabled=${mes <= ctx.cov.desde.slice(0, 7)} onClick=${() => setMes(sumarMes(mes, -1))}>‹</button><button aria-label=${t("Mes siguiente")} disabled=${mes >= ctx.cov.hasta.slice(0, 7)} onClick=${() => setMes(sumarMes(mes, 1))}>›</button>
-        <button disabled=${busy || !r.con.length} onClick=${imagen}>${t("Copiar como imagen")}</button><button class="primary" disabled=${!r.con.length} onClick=${pdf}>${t("Exportar PDF")}</button></div></header>
-    ${!r.con.length && html`<p class="warn no-print">${t("Este mes todavía no tiene coverage cargado.")}</p>`}
-    ${!r.pr.length && html`<p class="warn no-print">${t("Carga la tabla de áreas para incluir la capacidad.")}</p>`}
-    <article class="cvc" lang="en">
+        ${ctx.isAdmin && ctx.cov.cliente && html`<button onClick=${() => setAjustes(true)}>${t("Ajustes")}</button>`}
+        <button disabled=${busy || !listo || !r.con.length} onClick=${imagen}>${t("Copiar como imagen")}</button><button class="primary" disabled=${!listo || !r.con.length} onClick=${pdf}>${t("Exportar PDF")}</button></div></header>
+    ${ajustes && html`<${AjustesCliente} onClose=${() => setAjustes(false)} />`}
+    ${!listo && html`<p class="warn no-print">${!ctx.cov.cliente ? t("Falta correr 44_capacidad_unificada.sql en Supabase.") : ctx.isAdmin ? t("Todavía no marcaste qué grupos aparecen en la vista del cliente. Ábrelos en Ajustes.") : t("El admin todavía no eligió qué grupos aparecen en la vista del cliente.")}</p>`}
+    ${sinIc.length > 0 && html`<p class="warn no-print">${t("El IC de estos días no aparece en la vista del cliente: {d}. Este aviso no se exporta.", { d: fechas(sinIc) })}</p>`}
+    ${ocultos.length > 0 && html`<p class="warn no-print">${t("Estos días salen sin coverage porque nadie del turno aparece en la vista del cliente: {d}. Este aviso no se exporta.", { d: fechas(ocultos) })}</p>`}
+    ${listo && !r.con.length && html`<p class="warn no-print">${t("Este mes todavía no tiene coverage cargado.")}</p>`}
+    ${listo && !r.pr.length && html`<p class="warn no-print">${t("Carga la tabla de áreas para incluir la capacidad.")}</p>`}
+    ${listo && html`<article class="cvc" lang="en">
       <header><div><h2>Team Coverage</h2><p>${r.titulo}</p></div><p class="cvc-nota">Times and holidays based on Bolivia</p></header>
       <div class="cvc-res" style=${`grid-template-columns: repeat(${cajasPorFila(2 + r.prom.length)}, minmax(0, 1fr))`}>
         <div><span>Coverage days</span><b>${r.con.length}</b></div><div><span>Avg. people on coverage</span><b>${num(r.gente)}</b></div>
@@ -94,8 +104,49 @@ export function ClienteView({ id }) {
             ${d.hay && r.pr.length > 0 && html`<p class="cap">${r.pr.map((k) => html`<span class=${d.cap[k].baja ? "b" : ""}>${capDia(k, d.cap[k])}</span>`)}</p>`}</div>`)}</div>`)}
       </div>
       <footer>${LEYENDA.map((l) => html`<div>${l}</div>`)}</footer>
-    </article>
+    </article>`}
   </section>`;
+}
+
+/** Cambio 61: qué grupos aparecen y qué personas se incluyen o excluyen sueltas (solo admin). */
+function AjustesCliente({ onClose }) {
+  const { api, data, cov, reloadCov } = useApp();
+  const [grupos, setGrupos] = useState(() => new Set(cov.cliente.grupos));
+  const [personas, setPersonas] = useState(() => new Map(cov.cliente.personas.map((p) => [p.person_id, p.incluida])));
+  const [quien, setQuien] = useState(""), [busy, setBusy] = useState(false);
+  const gente = useMemo(() => data.people.filter((p) => p.status === "activo" || p.status === "pausado").sort((a, b) => a.full_name.localeCompare(b.full_name)), [data]);
+  const lista = [...data.groups].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || a.name.localeCompare(b.name));
+  const enGrupo = (p) => !!p && grupos.has(p.group_id);
+  const marcar = (id) => { const g = new Set(grupos); if (g.has(id)) g.delete(id); else g.add(id); setGrupos(g); };
+  const poner = (id, v) => { const m = new Map(personas); if (v == null) m.delete(id); else m.set(id, v); setPersonas(m); };
+  const total = gente.filter((p) => personas.get(p.id) ?? enGrupo(p)).length;
+  const guardar = async () => {
+    setBusy(true);
+    try {
+      // Primero lo que oculta: si algo falla a medias, nunca queda a la vista alguien de más
+      for (const id of cov.cliente.grupos) if (!grupos.has(id)) await api.removeWhere("coverage_cliente_grupos", { group_id: id });
+      const filas = [...personas].map(([person_id, incluida]) => ({ person_id, incluida }));
+      if (filas.some((f) => !f.incluida)) await api.upsert("coverage_cliente_personas", filas.filter((f) => !f.incluida));
+      const quitar = cov.cliente.personas.filter((p) => !personas.has(p.person_id)).sort((a, b) => Number(b.incluida) - Number(a.incluida));
+      for (const p of quitar) await api.removeWhere("coverage_cliente_personas", { person_id: p.person_id });
+      if (filas.some((f) => f.incluida)) await api.upsert("coverage_cliente_personas", filas.filter((f) => f.incluida));
+      const nuevos = [...grupos].filter((id) => !cov.cliente.grupos.includes(id));
+      if (nuevos.length) await api.upsert("coverage_cliente_grupos", nuevos.map((group_id) => ({ group_id })));
+      toast(t("Guardado")); await reloadCov(); onClose();
+    } catch (x) { toast(x.message, "bad"); await reloadCov(); setBusy(false); }
+  };
+  return html`<${Modal} title=${t("Quién aparece en la vista del cliente")} onClose=${onClose}><div class="stack">
+    <p class="small muted">${t("Quien no esté marcado no sale en coverage, PTO ni capacidad de esta vista. El calendario interno no cambia.")}</p>
+    <fieldset class="cvc-aj"><legend>${t("Grupos: aparece en la vista del cliente")}</legend>
+      ${lista.map((g) => html`<label class="check" key=${g.id}><input type="checkbox" checked=${grupos.has(g.id)} onChange=${() => marcar(g.id)} />${g.name} <span class="small muted">${gente.filter((p) => p.group_id === g.id).length}</span></label>`)}</fieldset>
+    <label>${t("Personas sueltas")}<select value=${quien} onChange=${(e) => { const p = gente.find((x) => x.id === e.target.value); if (p) poner(p.id, !enGrupo(p)); setQuien(""); }}>
+      <option value="">${t("Agregar una persona…")}</option>${gente.filter((p) => !personas.has(p.id)).map((p) => html`<option value=${p.id}>${p.full_name}${enGrupo(p) ? " ✓" : ""}</option>`)}</select></label>
+    ${personas.size > 0 && html`<ul class="cv-lista cvc-aj-p">${[...personas].map(([id, v]) => { const p = data.people.find((x) => x.id === id); return html`<li key=${id}><span>${p?.full_name ?? "—"}</span>
+      <select class="mini" aria-label=${p?.full_name} value=${v ? "1" : "0"} onChange=${(e) => poner(id, e.target.value === "1")}><option value="1">${t("Incluir")}</option><option value="0">${t("Excluir")}</option></select>
+      <button class="link small" onClick=${() => poner(id, null)}>${t("Quitar")}</button></li>`; })}</ul>`}
+    <p class="small"><b>${total === 1 ? t("Aparece 1 persona") : t("Aparecen {n} personas", { n: total })}</b></p>
+    <div class="row end"><button onClick=${onClose}>${t("Cancelar")}</button><button class="primary" disabled=${busy} onClick=${guardar}>${t("Guardar")}</button></div>
+  </div><//>`;
 }
 
 // ---------------------------------------------------------------------

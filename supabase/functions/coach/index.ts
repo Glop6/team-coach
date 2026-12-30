@@ -649,6 +649,7 @@ const SOBRIO = `ESTILO DE SALIDA (obligatorio): sobrio y al punto, para que un l
 //  · Foto del mes: la calcula el código (sin IA). Estado contra su propio promedio de los 3 meses
 //    anteriores; la mediana del rol (o la meta de perf.app_settings "metas_rol") es solo referencia.
 //    Cambio 48b: capacidad = (producción + soporte) / horas disponibles; reworks aparte (% de sus horas);
+//    Cambio 61: las horas disponibles salen de perf.disponibilidad (44_capacidad_unificada.sql), la misma del dashboard;
 //    Bamboo solo como cumplimiento del registro (sin estado). Si el rol no registra horas, capacidad y rework sin estado.
 //  · La IA solo elige y redacta lo bueno, lo que debe mejorar, los temas recurrentes y las preguntas.
 //    Cada punto cita sus fuentes; el servidor descarta los que no tienen fuente válida y las fuentes
@@ -709,7 +710,7 @@ function estadoVs(v: number, prop: number | null, menosEsMejor: boolean): { esta
   return { estado: d >= 4 && peor > 0.25 ? "riesgo" : d >= 2 && peor > 0.10 ? "atencion" : "bien" };
 }
 
-const H_DIA = 8;   // horas disponibles por día hábil (Cambio 48b)
+const MIN_HORAS_RW = 8, MIN_DIAS = 3;   // menos de esto no alcanza para calcular % de rework / casos por día y capacidad
 
 /** Lo que la foto necesita de todo el equipo. Se carga una vez: el 1:1 la usa para una persona y la grupal (Cambio 56), para todas. */
 async function baseFoto(admin: DB, hoy: string) {
@@ -734,44 +735,32 @@ async function baseFoto(admin: DB, hoy: string) {
     pf.from("app_settings").select("value").eq("key", "team_config").maybeSingle().then((r: any) => r.data?.value ?? null, () => null),
     pf.from("app_settings").select("value").eq("key", "metas_rol").maybeSingle().then((r: any) => r.data?.value ?? null, () => null),
   ]);
-  const bambooDe = new Map(tc.map((x: any) => [x.id, x.bamboo_id]));
   const activo = new Map(tc.map((x: any) => [x.id, x.status === "activo"]));
   const perfDe = new Map<string, string>(pp.filter((x: any) => x.tc_person_id).map((x: any) => [x.tc_person_id, x.id]));
 
-  // Horas disponibles = días hábiles × 8, menos feriados y vacaciones de Bamboo (medio día = 4 h).
-  // Bamboo ya descuenta feriado/PTO en "expected"; la fracción libre se toma contra su día normal.
+  // Registro de Bamboo: solo para el cumplimiento (qué días faltan)
   const dias = await todas(() => (admin as any).from("bamboo_days").select("bamboo_id,day,hours,expected,state,holiday,pto,rest").gte("day", desde).lte("day", hoy).order("bamboo_id").order("day")).catch(() => [] as any[]);
   const bambooIds = new Set(dias.map((d: any) => d.bamboo_id));
-  const diaDe = new Map<string, any>(dias.map((d: any) => [d.bamboo_id + "|" + d.day, d]));
-  const normal = new Map<string, number>();
-  for (const d of dias) if (!d.holiday && !d.pto && !d.rest && Number(d.expected) > 0) normal.set(d.bamboo_id, Math.max(normal.get(d.bamboo_id) ?? 0, Number(d.expected)));
-  const dispCache = new Map<string, number>();
-  const disponibles = (tcPid: string, ini: string, fin: string) => {
-    const bid = bambooDe.get(tcPid) ?? null, key = bid + "|" + ini + "|" + fin;
-    if (dispCache.has(key)) return dispCache.get(key)!;
-    let h = 0;
-    for (let d = ini; d <= fin; d = sumarDias(d, 1)) {
-      const w = new Date(d + "T12:00:00Z").getUTCDay(); if (w === 0 || w === 6) continue;
-      const x = bid ? diaDe.get(bid + "|" + d) : null;
-      if (x?.rest) continue;
-      if (x && (x.holiday || x.pto)) { const n = normal.get(bid) || H_DIA; h += H_DIA * Math.min(1, Math.max(0, Number(x.expected) / n)); }
-      else h += H_DIA;
-    }
-    dispCache.set(key, h);
-    return h;
+  // Cambio 61: días disponibles de cada persona (sin feriados ni PTO). La regla vive en la base; aquí solo se suman.
+  const { data: dd, error: eDisp } = await pf.rpc("disponibilidad", { p_desde: desde, p_hasta: finDeMes(mesHoy) });
+  if (eDisp) throw new Error(/disponibilidad/.test(eDisp.message) ? "Falta correr 44_capacidad_unificada.sql en Supabase." : eDisp.message);
+  const netaDe = new Map<string, number[]>((dd ?? []).filter((x: any) => x.tc_person_id).map((x: any) => [x.tc_person_id, x.neta.map(Number)]));
+  const horasDia = Number(dd?.[0]?.horas_dia ?? 6.5);
+  const diasDisp = (tcPid: string, ini: string, fin: string) => {
+    const i = (d: string) => Math.round((Date.parse(d) - Date.parse(desde)) / DIA_MS);
+    return (netaDe.get(tcPid) ?? []).slice(Math.max(0, i(ini)), i(fin) + 1).reduce((a, b) => a + b, 0);
   };
   let resumen: Promise<[any[], any[]]> | null = null;   // se pide solo si hace falta, y una sola vez
   const resumenes = () => (resumen ??= Promise.all([
     todas(() => pf.rpc("resumen_casos", { p_desde: desde }).order("person_id").order("mes").order("proyecto")),
     todas(() => pf.rpc("resumen_qa", { p_desde: desde }).order("person_id").order("mes")),
   ]));
-  return { ultimo, corte, mes, parcial, hastaMes, previos, finDe, finBamboo, pp, cfg, metas, activo, perfDe, dias, bambooIds, disponibles, resumenes };
+  return { ultimo, corte, mes, parcial, hastaMes, previos, finDe, finBamboo, pp, cfg, metas, activo, perfDe, dias, bambooIds, diasDisp, horasDia, resumenes };
 }
 
 /** Foto del mes (sin IA). Se lee con la clave de servicio, pero solo devuelve números de la persona y una referencia agregada. */
 async function fotoMes(admin: DB, p: any, hoy: string, base?: Awaited<ReturnType<typeof baseFoto>>) {
-  const { ultimo, mes, parcial, hastaMes, previos, finDe, finBamboo, pp, cfg, metas, activo, dias, disponibles: dispRango, resumenes } = base ?? await baseFoto(admin, hoy);
-  const disponibles = (tcPid: string, m: string) => dispRango(tcPid, m + "-01", finDe(m));
+  const { ultimo, mes, parcial, hastaMes, previos, finDe, finBamboo, pp, cfg, metas, activo, dias, diasDisp, horasDia, resumenes } = base ?? await baseFoto(admin, hoy);
   const metricas: Metrica[] = [];
   const sinDatos = (clave: string, nota: string): Metrica => ({ clave, valor: null, propio: null, ref: null, ref_tipo: null, estado: "sin_datos", nota });
   let equipo: string | null = null, desglose: any = null;
@@ -789,13 +778,13 @@ async function fotoMes(admin: DB, p: any, hoy: string, base?: Awaited<ReturnType
     }
     const qaPM = new Map(qa.map((r: any) => [r.person_id + "|" + r.mes, r]));
     const val = (perfId: string, tcPid: string, m: string) => {
-      const c = porPM.get(perfId + "|" + m), disp = disponibles(tcPid, m), q: any = qaPM.get(perfId + "|" + m);
+      const c = porPM.get(perfId + "|" + m), d = diasDisp(tcPid, m + "-01", finDe(m)), disp = d * horasDia, q: any = qaPM.get(perfId + "|" + m);
       const cerradas = q ? Number(q.total) - Number(q.en_progreso) : 0;
       const total = c ? c.prod + c.sop + c.rw : 0;
       return {
-        casos_dia: c && disp >= 3 * H_DIA ? c.casos / (disp / H_DIA) : null,
-        capacidad: c && total > 0 && disp >= 3 * H_DIA ? (100 * (c.prod + c.sop)) / disp : null,
-        rework_pct: c && total >= H_DIA ? (100 * c.rw) / total : null,
+        casos_dia: c && d >= MIN_DIAS ? c.casos / d : null,
+        capacidad: c && total > 0 && d >= MIN_DIAS ? (100 * (c.prod + c.sop)) / disp : null,
+        rework_pct: c && total >= MIN_HORAS_RW ? (100 * c.rw) / total : null,
         qa_bugs: q && cerradas >= 5 ? (100 * Number(q.errores)) / cerradas : null,
         qa_cerradas: cerradas, horas: total, c, disp,
       };
@@ -827,7 +816,7 @@ async function fotoMes(admin: DB, p: any, hoy: string, base?: Awaited<ReturnType
       poner("capacidad", false, ahora.horas > 0 ? "pocos días disponibles" : "sin horas registradas en el mes");
       poner("rework_pct", true, ahora.horas > 0 ? "menos de 8 h registradas" : "sin horas registradas en el mes");
       const c = ahora.c;
-      desglose = { produccion: r1(c?.prod ?? 0), soporte: r1(c?.sop ?? 0), rework: r1(c?.rw ?? 0), disponibles: r1(ahora.disp) };
+      desglose = { produccion: r1(c?.prod ?? 0), soporte: r1(c?.sop ?? 0), rework: r1(c?.rw ?? 0), disponibles: r1(ahora.disp), horas_dia: horasDia };
     }
     poner("qa_bugs", true, ahora.qa_cerradas ? `solo ${ahora.qa_cerradas} revisiones cerradas` : "sin revisiones de QA", `${ahora.qa_cerradas} revisiones`);
   } else {
@@ -1086,7 +1075,7 @@ function fotoGrupo(personas: any[], ahora: Map<string, any>, antes: Map<string, 
     const lado = (m: Map<string, any>, d: string, h: string) => {
       const x = pid ? m.get(pid) : null;
       const prod = Number(x?.loe_produccion ?? 0) / 60, sop = Number(x?.loe_soporte ?? 0) / 60, rw = Number(x?.loe_rework ?? 0) / 60;
-      return { casos: Number(x?.casos ?? 0), prod, sop, rw, horas: prod + sop + rw, cerradas: Number(x?.qa_cerradas ?? 0), bugs: Number(x?.qa_errores ?? 0), disp: base.disponibles(p.id, d, h) };
+      return { casos: Number(x?.casos ?? 0), prod, sop, rw, horas: prod + sop + rw, cerradas: Number(x?.qa_cerradas ?? 0), bugs: Number(x?.qa_errores ?? 0), dias: base.diasDisp(p.id, d, h) };
     };
     return { a: lado(ahora, v.desde, v.hasta), b: lado(antes, v.antes_desde, v.antes_hasta) };
   });
@@ -1094,10 +1083,10 @@ function fotoGrupo(personas: any[], ahora: Map<string, any>, antes: Map<string, 
   const suma = (xs: L[], k: keyof L) => xs.reduce((n, x) => n + x[k], 0);
   // Cada indicador: quién aporta (en cualquiera de las dos ventanas), cómo se calcula y si menos es mejor
   const defs: [string, (x: L) => boolean, (xs: L[]) => number | null, boolean, string][] = [
-    ["casos_dia", (x) => x.casos > 0, (xs) => (suma(xs, "disp") >= 3 * H_DIA && suma(xs, "casos") > 0 ? suma(xs, "casos") / (suma(xs, "disp") / H_DIA) : null), false, "sin casos en el período"],
-    ["capacidad", (x) => x.horas > 0, (xs) => (suma(xs, "disp") >= 3 * H_DIA && suma(xs, "horas") > 0 ? (100 * (suma(xs, "prod") + suma(xs, "sop"))) / suma(xs, "disp") : null), false, "sin horas registradas en el período"],
+    ["casos_dia", (x) => x.casos > 0, (xs) => (suma(xs, "dias") >= MIN_DIAS && suma(xs, "casos") > 0 ? suma(xs, "casos") / suma(xs, "dias") : null), false, "sin casos en el período"],
+    ["capacidad", (x) => x.horas > 0, (xs) => (suma(xs, "dias") >= MIN_DIAS && suma(xs, "horas") > 0 ? (100 * (suma(xs, "prod") + suma(xs, "sop"))) / (suma(xs, "dias") * base.horasDia) : null), false, "sin horas registradas en el período"],
     ["qa_bugs", (x) => x.cerradas > 0, (xs) => (suma(xs, "cerradas") >= 5 ? (100 * suma(xs, "bugs")) / suma(xs, "cerradas") : null), true, "menos de 5 revisiones de QA"],
-    ["rework_pct", (x) => x.horas > 0, (xs) => (suma(xs, "horas") >= H_DIA ? (100 * suma(xs, "rw")) / suma(xs, "horas") : null), true, "menos de 8 h registradas"],
+    ["rework_pct", (x) => x.horas > 0, (xs) => (suma(xs, "horas") >= MIN_HORAS_RW ? (100 * suma(xs, "rw")) / suma(xs, "horas") : null), true, "menos de 8 h registradas"],
   ];
   const metricas: MetricaG[] = [], numeros: MetricaG[] = [];
   for (const [clave, aporta, calc, menos, vacio] of defs) {

@@ -58,6 +58,7 @@ Este repo es público: aquí no van nombres, correos ni datos del equipo. Esos d
    | `40_coverage.sql` (después del 39 y antes de publicar `bamboo-sync` y la app) | 57 · coverage, calendario del equipo, lead de la semana y "Mi equipo" | pendiente |
    | `41_areas.sql` (después del 40 y antes de publicar la app) | 58 · tabla de áreas y prioridades de cada persona | pendiente |
    | `42_tips_pedidos.sql` (después del 41 y antes de publicar `coach` y la app; si se repite el 37, el 40 o el 41, hay que repetir este) | 59 · Tips & Tricks y Request Log | pendiente |
+   | `44_capacidad_unificada.sql` (después del 43 y antes de publicar `bamboo-sync`, `coach` y la app) | 61 · una sola definición de capacidad y equipos de la vista del cliente | pendiente |
 
 3. **Exponer el esquema `perf`** en la API (Settings → API → Exposed schemas).
 4. **Cargar los datos del dashboard** en `perf`: `supabase/carga/LEEME.md`. Los ajustes con nombres del equipo (`app_settings.team_config`) están en un SQL privado.
@@ -84,6 +85,14 @@ Un SQL nuevo lleva el siguiente número libre y empieza con un encabezado que di
 - Los nombres reales de los grupos del cliente y quién registra pedidos se ponen en la app (*Request Log → Ajustes*) y viven solo en la base.
 - El Sheet se importa con vista previa: columnas `Date | Group | Request (short) | Taken by | Logged by`. Cada importación se puede deshacer.
 - En el resumen aparecen las personas activas de LP y Site Services (*Coverage → Capacidad*) y cualquiera que ya tenga pedidos.
+
+## Capacidad y vista del cliente (Cambio 61)
+
+- **Utilización = horas de producción y soporte / horas disponibles.** Los reworks van aparte, como % de las horas. Horas disponibles = días que trabaja la persona − feriados de su país y ciudad − PTO aprobado, × horas efectivas por día (*Reglas → Configuración*).
+- La regla vive solo en `perf.disponibilidad` (SQL 44). La usan el dashboard (Capacity, By Groups, Monthly Meeting) y `coach` (1:1 y grupales).
+- En Capacity, dos checks cambian solo esa pestaña y no se guardan: descontar PTO y feriados (activado) e incluir reworks (desactivado).
+- `bamboo-sync` mantiene el PTO desde el mes anterior. Lo de antes se carga una vez en *Reglas → Actualización y enlaces*.
+- *Coverage → Vista para el cliente → Ajustes*: grupos y personas que aparecen. Todo empieza desmarcado y vive solo en la base.
 
 ## Respaldos y exportaciones
 

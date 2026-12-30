@@ -352,6 +352,7 @@ tbody tr:hover td{background:#FAFBFD;}
 
 <script>window.__PRELOADED__ = "__PRELOADED_DATA_PLACEHOLDER__";</script>
 <script>window.__PRELOADED_QA__ = "__PRELOADED_QA_DATA_PLACEHOLDER__";</script>
+<script>window.__PRELOADED_DISPON__ = "__PRELOADED_DISPON_PLACEHOLDER__";</script>
 <script>
 /* =====================================================================
    STORAGE ADAPTER
@@ -624,7 +625,7 @@ let FORMER_EMPLOYEES = new Set(DEFAULT_FORMER_EMPLOYEES);
 // People whose role includes management/operations, not just casework — comparing
 // their logged hours against a full-time casework capacity would misread time
 // spent leading or coordinating as "underutilization". Shown in Capacity as a
-// separate, informational section instead of the standard-capacity table.
+// separate, informational section instead of the utilization table.
 // Editable from Settings; these are just the seed defaults.
 let DEFAULT_LEADERSHIP = [];
 let LEADERSHIP = new Set(DEFAULT_LEADERSHIP);
@@ -658,66 +659,85 @@ const QA_CATEGORY_TAXONOMY = [
   'Other'
 ];
 
-// Per-person settings for the PTO/holiday capacity adjustment (off by default —
-// see capacitySettings.adjustForHolidays). Editable from Settings. Country/city
-// pick which HOLIDAYS_2026 entries apply; hireDate keeps capacity from being
-// expected before the person actually joined; capacityPct is a manual dial for
-// anyone whose contracted time isn't the same as everyone else's.
-// Country/city Gus already gave (Aug 2026) — seeded so Settings shows up filled
-// in from day one. PTO days (15) and capacity (100%) stay at the general default
-// until someone's is explicitly different; hireDate stays empty (not given yet).
-let DEFAULT_PEOPLE_SETTINGS = {}; // from perf.app_settings team_config
-let PEOPLE_SETTINGS = {}; // ownerKey -> {country, city, hireDate (ISO or null), ptoDays (null = auto), capacityPct}
-function ptoForTenure(hireDate){
-  if(!hireDate) return 15;
-  const years = (Date.now() - new Date(hireDate+'T00:00:00').getTime()) / (365.25*86400000);
-  return years >= 3 ? 17 : 15;
-}
-function getPersonSettings(ownerKey){
-  const base = {country:null, city:null, hireDate:null, ptoDays:null, capacityPct:100};
-  const seed = DEFAULT_PEOPLE_SETTINGS[ownerKey];
-  const saved = PEOPLE_SETTINGS[ownerKey];
-  const merged = {...base, ...seed, ...saved};
-  // ptoDays stays null (meaning "auto") until someone explicitly overrides it in
-  // Settings — that keeps the >3-year rule correct as people cross the mark,
-  // instead of freezing whatever number happened to show the day it was set.
-  if(merged.ptoDays===null || merged.ptoDays===undefined) merged.ptoDays = ptoForTenure(merged.hireDate);
-  return merged;
-}
+// Cambio 61: available hours come from the database (perf.disponibilidad, supabase/44_capacidad_unificada.sql), the same
+// rule the 1:1 and group prep use: days the person works, minus the holidays of their country/city (moved ones included),
+// minus approved PTO from Bamboo (half a day = half), times the effective hours per day (Team Coach → Rules → Settings).
+// This page only adds up the days it needs. Utilization = production + support hours / available hours; reworks apart.
+let PEOPLE_SETTINGS = {};       // ownerKey -> {hireDate, capacityPct, …}: perf.app_settings "owner_people_settings" (admin only)
+let AJUSTES_LOCALES = null;     // what this browser had saved before Cambio 61, until it is moved to the database
+function getPersonSettings(ownerKey){ return { hireDate:null, capacityPct:100, ...PEOPLE_SETTINGS[ownerKey] }; }
 
-// 2026 public holidays by country, [date, counted(1/0), city?]. Bolivia has 3
-// regional alternatives (La Paz/Cochabamba/Santa Cruz) — only the one matching
-// the person's city counts; the other two are ignored regardless of their
-// stored "counted" flag. Source: CodeRoad_Corporate_Holiday_Calendar_2026.xlsx.
-const HOLIDAYS_2026 = {
-  "Bolivia": [["2026-01-01",1],["2026-01-02",1],["2026-02-16",1],["2026-02-17",1],["2026-04-03",1],["2026-05-01",1],["2026-06-04",1],["2026-06-22",1],["2026-07-16",1,"La Paz"],["2026-08-06",1],["2026-09-14",0,"Cochabamba"],["2026-09-24",0,"Santa Cruz"],["2026-11-02",1],["2026-12-25",1]],
-  "Ecuador": [["2026-01-01",1],["2026-02-16",1],["2026-02-17",1],["2026-04-03",1],["2026-05-01",1],["2026-05-25",1],["2026-08-10",1],["2026-10-09",1],["2026-11-02",1],["2026-11-03",1],["2026-12-07",1],["2026-12-25",1]],
-  "Peru": [["2026-01-01",1],["2026-04-02",1],["2026-04-03",1],["2026-05-01",1],["2026-06-29",1],["2026-07-28",1],["2026-07-29",1],["2026-08-30",1],["2026-10-08",1],["2026-11-01",1],["2026-12-08",1],["2026-12-25",1]],
-  "Guatemala": [["2026-01-01",1],["2026-04-02",1],["2026-04-03",1],["2026-05-01",1],["2026-06-30",1],["2026-08-14",1],["2026-09-15",1],["2026-10-12",1],["2026-10-20",1],["2026-11-01",1],["2026-12-24",1],["2026-12-25",1],["2026-12-31",1]],
-  "Dominican Republic": [["2026-01-01",1],["2026-04-02",1],["2026-04-03",1],["2026-05-01",1],["2026-06-30",1],["2026-08-14",1],["2026-08-16",0],["2026-09-15",1],["2026-10-12",1],["2026-10-20",1],["2026-11-02",1],["2026-12-24",1],["2026-12-25",1]],
-  "USA": [["2026-01-01",1],["2026-01-19",1],["2026-02-16",1],["2026-05-25",1],["2026-06-19",1],["2026-07-03",1],["2026-09-07",1],["2026-10-12",1],["2026-11-11",1],["2026-11-26",1],["2026-12-25",1]],
-  "Brazil": [["2026-01-01",1],["2026-02-16",1],["2026-02-17",1],["2026-04-03",1],["2026-04-21",1],["2026-05-01",1],["2026-06-04",1],["2026-09-07",1],["2026-10-12",1],["2026-11-02",1],["2026-11-15",1],["2026-12-25",1]],
-  "Nicaragua": [["2026-01-01",1],["2026-04-02",1],["2026-04-03",1],["2026-05-01",1],["2026-07-19",1],["2026-09-14",1],["2026-09-15",1],["2026-11-02",1],["2026-12-08",1],["2026-12-25",1],["2026-12-31",1],["2026-12-24",1]],
-  "Honduras": [["2026-01-01",1],["2026-04-02",1],["2026-04-03",1],["2026-05-01",1],["2026-09-15",1],["2026-10-03",1],["2026-10-12",1],["2026-10-21",1],["2026-11-02",1],["2026-12-25",1],["2026-12-24",1],["2026-12-31",1]],
-  "Mexico": [["2026-01-01",1],["2026-02-02",1],["2026-03-16",1],["2026-04-02",1],["2026-04-03",1],["2026-05-01",1],["2026-09-16",1],["2026-11-02",1],["2026-11-16",1],["2026-12-25",1],["2026-12-12",1],["2026-12-24",1]],
-  "Colombia": [["2026-01-01",1],["2026-01-12",1],["2026-03-23",1],["2026-04-02",1],["2026-04-03",1],["2026-05-01",1],["2026-05-18",1],["2026-06-08",1],["2026-06-15",1],["2026-07-20",1],["2026-08-07",1],["2026-12-25",1]],
-  "El Salvador": [["2026-01-01",1],["2026-04-02",1],["2026-04-03",1],["2026-05-01",1],["2026-08-03",1],["2026-08-04",1],["2026-08-05",1],["2026-09-15",1],["2026-11-02",1],["2026-12-24",1],["2026-12-25",1],["2026-12-31",1]],
-  "Argentina": [["2026-01-01",1],["2026-02-16",1],["2026-02-17",1],["2026-04-02",1],["2026-04-03",1],["2026-05-01",1],["2026-05-25",1],["2026-06-19",1],["2026-07-09",1],["2026-10-12",1],["2026-12-08",1],["2026-12-25",1]],
-  "Costa Rica": [["2026-01-01",1],["2026-04-02",1],["2026-04-03",1],["2026-04-10",1],["2026-05-01",1],["2026-07-24",1],["2026-08-03",1],["2026-08-14",1],["2026-08-31",1],["2026-09-15",1],["2026-12-01",1],["2026-12-25",1]],
-  "Puerto Rico": [["2026-01-01",1],["2026-01-06",1],["2026-01-19",1],["2026-04-03",1],["2026-05-25",1],["2026-07-03",1]],
-  "Chile": [], "Uruguay": []
-};
-function effectiveHolidays(country, city){
-  if(!country || !HOLIDAYS_2026[country]) return [];
-  return HOLIDAYS_2026[country]
-    .filter(h => {
-      const [,counted,hCity] = h;
-      if(!hCity) return !!counted; // ordinary national holiday
-      // Bolivia-style regional alternative: only the person's own city counts,
-      // regardless of the stored counted flag (which just marks the default).
-      return hCity === (city || 'La Paz');
-    })
-    .map(h => h[0]);
+let DISPON = null;              // { desde, horasDia, ptoDesde, personas: [{claves, teorica, neta, conBamboo, sinFeriados}] }
+let DISPON_ERROR = '';
+let DISPON_POR_CLAVE = new Map();
+const HORAS_DIA_BASE = 6.5;     // only if the database can't be read
+const horasDia = () => DISPON ? DISPON.horasDia : HORAS_DIA_BASE;
+const ymdLocal = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const diaUtc = ymd => Date.parse(ymd + 'T00:00:00Z') / 86400000;
+function usarDisponibilidad(d){
+  DISPON = d; DISPON_POR_CLAVE = new Map(); ULTIMO_DIA = null;
+  if(!d) return;
+  const acumular = a => { const out = [0]; a.forEach(x => out.push(out[out.length-1] + Number(x))); return out; };
+  d.personas.forEach(p => { const x = { ...p, teoricaAc: acumular(p.teorica), netaAc: acumular(p.neta) }; p.claves.forEach(k => DISPON_POR_CLAVE.set(normKey(k), x)); });
+}
+// Last day with data loaded (never after today): the current month is measured up to here, as in the 1:1
+let ULTIMO_DIA = null, ULTIMO_DIA_N = -1;
+function ultimoDiaConDatos(){
+  const n = Object.keys(STORE).length;
+  if(ULTIMO_DIA && n === ULTIMO_DIA_N) return ULTIMO_DIA;
+  const hoy = ymdLocal(new Date()); let max = '';
+  Object.values(STORE).forEach(r => { if(r.date){ const d = ymdLocal(r.date); if(d > max && d <= hoy) max = d; } });
+  ULTIMO_DIA_N = n;
+  return ULTIMO_DIA = max || hoy;
+}
+// Days (with fractions) a person has available between two dates. teorica = without subtracting PTO and holidays.
+function diasDisponibles(ownerKey, desde, hasta, teorica){
+  let a = ymdLocal(desde), b = ymdLocal(hasta);
+  if(b > ultimoDiaConDatos()) b = ultimoDiaConDatos();
+  if(b < a) return 0;
+  const p = DISPON_POR_CLAVE.get(ownerKey);
+  if(!p){   // not in the database list (or the database could not be read): Monday to Friday, and the page says so
+    let n = 0; for(let i = diaUtc(a); i <= diaUtc(b); i++){ const w = new Date(i*86400000).getUTCDay(); if(w>0 && w<6) n++; }
+    return n;
+  }
+  const ac = teorica ? p.teoricaAc : p.netaAc, base = diaUtc(DISPON.desde), lim = i => Math.max(0, Math.min(ac.length-1, i));
+  return ac[lim(diaUtc(b) - base + 1)] - ac[lim(diaUtc(a) - base)];
+}
+function horasDisponibles(ownerKey, desde, hasta, teorica){ return diasDisponibles(ownerKey, desde, hasta, teorica) * horasDia(); }
+// The months the person has work in (as always: a month without any work is not counted against them), cut by the date filter
+function horasDisponiblesMeses(ownerKey, meses, teorica){
+  let h = 0;
+  meses.forEach(mk => { const m = monthRangeFromKey(mk);
+    h += horasDisponibles(ownerKey, filters.from && filters.from > m.from ? filters.from : m.from, filters.to && filters.to < m.to ? filters.to : m.to, teorica); });
+  return h;
+}
+// Minutes that count for utilization: production (other projects included) and support. Reworks only if the Capacity check asks for them.
+function minutosUtiles(r, conReworks){ return tieneLoe(r) && (conReworks || categoriaDe(r) !== 'rework') ? r.loe : 0; }
+const pctRework = h => { const t = h.produccion + h.soporte + h.rework; return t ? h.rework / t * 100 : 0; };
+async function cargarDisponibilidad(){
+  if(!sb) return;
+  let min = '';
+  Object.values(STORE).forEach(r => { if(r.date){ const d = ymdLocal(r.date); if(!min || d < min) min = d; } });
+  const hoy = new Date(), tope = ymdLocal(new Date(hoy.getFullYear()-5, 0, 1));
+  const desde = (!min || min < tope ? (min ? tope : ymdLocal(new Date(hoy.getFullYear(), 0, 1))) : min).slice(0,7) + '-01';
+  const { data, error } = await sb.rpc('disponibilidad', { p_desde: desde, p_hasta: ymdLocal(new Date(hoy.getFullYear(), hoy.getMonth()+1, 0)) });
+  if(error){ DISPON_ERROR = errText(error); console.error('Availability not loaded', error); return; }
+  DISPON_ERROR = '';
+  usarDisponibilidad({ desde, horasDia: data.length ? Number(data[0].horas_dia) : HORAS_DIA_BASE, ptoDesde: data.length ? data[0].pto_desde : null,
+    personas: data.map(x => ({ claves: x.claves, teorica: x.teorica.map(Number), neta: x.neta.map(Number), conBamboo: x.con_bamboo, sinFeriados: x.sin_feriados })) });
+}
+// What is missing for the numbers to be complete, for the people and months on screen
+function avisosDisponibilidad(claves, meses){
+  const out = [], nombres = ks => ks.map(niceName).sort().join(', ');
+  if(!DISPON) return [`PTO and holidays could not be loaded${DISPON_ERROR ? ` (${DISPON_ERROR})` : ''}: available hours are Monday to Friday × ${HORAS_DIA_BASE} h, without subtracting anything.`];
+  const sinPto = [...meses].filter(m => !DISPON.ptoDesde || m < DISPON.ptoDesde.slice(0,7)).sort();
+  if(sinPto.length) out.push(`No PTO loaded for ${sinPto.map(monthFullLabel).join(', ')}: those months only subtract holidays.`);
+  const sinBamboo = claves.filter(k => !(DISPON_POR_CLAVE.get(k)||{}).conBamboo);
+  if(sinBamboo.length) out.push(`Not linked to Bamboo, so no PTO or holidays are subtracted: ${nombres(sinBamboo)}.`);
+  const anios = new Set([...meses].map(m => Number(m.slice(0,4))));
+  const sinFer = claves.filter(k => ((DISPON_POR_CLAVE.get(k)||{}).sinFeriados||[]).some(a => anios.has(a)));
+  if(sinFer.length) out.push(`No holidays loaded for the country of: ${nombres(sinFer)} (Team Coach → Rules).`);
+  return out;
 }
 
 /* =====================================================================
@@ -746,7 +766,8 @@ function safeId(key){ return String(key).replace(/[^a-zA-Z0-9]/g,'_'); }
 let drillPerson = null;
 let drillProject = null;
 let trendGranularity = 'month';
-let capacitySettings = { hoursPerDay: 6.5, daysPerMonth: 21, adjustForHolidays: false };
+// Capacity checks. They only change the Capacity tab and are not saved: it always opens with PTO and holidays subtracted and without reworks.
+let capVista = { descontar: true, reworks: false };
 // AI-alert thresholds — all editable in Settings. qaBadgeThreshold drives the red
 // "high error rate" badge in the QA table (a stricter, visual-only signal);
 // qaCoachingThreshold is more sensitive and, together with qaWorseningMonths,
@@ -757,8 +778,8 @@ let aiAlertSettings = {
   qaCoachingThreshold: 6,     // % fail+critical rate that alone triggers the AI coaching button
   qaMinReviews: 5,            // don't flag/trigger AI off 1-2 reviews
   qaWorseningMonths: 2,       // consecutive months getting worse that also triggers the AI button
-  capacityIndividualThreshold: 85, // % of standard capacity below which an individual AI check-in note appears
-  capacityGroupThreshold: 80,      // % of standard capacity below which a group's leader gets an AI alert
+  capacityIndividualThreshold: 85, // % of available hours below which an individual AI check-in note appears
+  capacityGroupThreshold: 80,      // % of available hours below which a group's leader gets an AI alert
 };
 const chartInstances = {};
 const PROJECT_COLORS = {};
@@ -2879,7 +2900,7 @@ function mountTrendCharts(filtered){
    TAB: OPERATIONAL CAPACITY
    Signals, not conclusions: without vacation, absence, part-time, or
    non-productive time data, this only compares logged hours against a
-   hypothetical standard capacity that you define.
+   hours each person had available (Cambio 61: perf.disponibilidad).
 ===================================================================== */
 function monthsBetween(from, to){
   if(!from || !to) return 1;
@@ -2949,7 +2970,6 @@ function isDedicatedOrSupportOnly(key){
 
 function buildIndividualBreakdown(filtered, monthsCount){
   const m = metrics(filtered);
-  const stdMonthly = capacitySettings.hoursPerDay * capacitySettings.daysPerMonth;
   const personFilterActive = filters.person && filters.person.length>0;
   const eligible = {};
   m.list.filter(r=>!r.isQueue && !FORMER_EMPLOYEES.has(r.ownerKey) && !CAPACITY_FULLY_EXCLUDED.has(r.ownerKey) && !LEADERSHIP.has(r.ownerKey)).forEach(r=>{
@@ -2983,7 +3003,7 @@ function buildIndividualBreakdown(filtered, monthsCount){
     if(!bucket[r.ownerKey]) bucket[r.ownerKey] = {};
     if(!bucket[r.ownerKey][mk]) bucket[r.ownerKey][mk] = {cases:0, hours:0};
     if(countsAsCase(r)) bucket[r.ownerKey][mk].cases++;
-    if(r.loe!==null && !isNaN(r.loe)) bucket[r.ownerKey][mk].hours += r.loe/60;
+    bucket[r.ownerKey][mk].hours += minutosUtiles(r, capVista.reworks)/60;
   });
 
   const perPerson = {};
@@ -3001,7 +3021,7 @@ function buildIndividualBreakdown(filtered, monthsCount){
         if(filters.from && filters.from > moStart) moStart = filters.from;
         if(filters.to && filters.to < moEnd) moEnd = filters.to;
       }
-      const expected = computeExpectedHours(key, stdMonthly, 1, moStart, moEnd, true);
+      const expected = horasDisponibles(key, moStart, moEnd, !capVista.descontar);
       return expected ? +(hours/expected*100).toFixed(0) : 0;
     });
     perPerson[key] = { display: eligible[key], isDual: DUAL_ROLE_LEADERSHIP.has(key), casesByMonth, pctByMonth };
@@ -3010,66 +3030,8 @@ function buildIndividualBreakdown(filtered, monthsCount){
   return { months, groups, perPerson, explicitFilterActive };
 }
 
-function computeExpectedHours(ownerKey, stdMonthly, activeMonths, rangeFrom, rangeTo, hasExplicitDateFilter){
-  const ps = getPersonSettings(ownerKey);
-  let effFrom = rangeFrom;
-  if(ps.hireDate){
-    const hire = new Date(ps.hireDate+'T00:00:00');
-    if(hasExplicitDateFilter && rangeTo && hire > rangeTo) return 0; // wasn't hired yet during this explicit window
-    if(!effFrom || hire > effFrom) effFrom = hire;
-  }
-  let base = stdMonthly * activeMonths;
-  // Only shrink proportionally for hire date when the user picked an explicit
-  // date range that might start before they joined. Without an explicit filter,
-  // rangeFrom/rangeTo fall back to the full span of everyone's data (which can
-  // predate almost the whole team) — activeMonths already scopes to each
-  // person's own real working months, so applying this shrink there too would
-  // double-penalize recent hires and falsely show them as "overloaded".
-  if(hasExplicitDateFilter && effFrom && rangeFrom && rangeTo && effFrom > rangeFrom){
-    const totalSpan = rangeTo - rangeFrom;
-    const workedSpan = Math.max(0, rangeTo - effFrom);
-    if(totalSpan > 31.5*86400000){
-      // Long window: activeMonths already counts only the months this person has work in (all after joining),
-      // so shrinking it again by the share of the window before the hire date would count the hire date twice
-      // and show everyone as overloaded. Cap the months at the time actually employed inside the window instead.
-      base = stdMonthly * Math.min(activeMonths, workedSpan/86400000/30.44);
-    }
-    else if(totalSpan>0) base = base * (workedSpan/totalSpan);
-  }
-  // Single-month callers (the per-month breakdown in Capacity/By Groups) pass
-  // activeMonths=1 with rangeFrom/rangeTo already clipped to that one month's
-  // real window (which can be shorter than the full month when an explicit
-  // date filter cuts it off mid-month, e.g. filter ending August 13). Without
-  // this, a half-covered month gets compared against a full month of expected
-  // hours and reads as near-0% even for someone working normally.
-  else if(hasExplicitDateFilter && activeMonths===1 && rangeFrom && rangeTo){
-    const daysInWindow = Math.max(0, (rangeTo - rangeFrom) / 86400000);
-    const calendarDaysPerMonth = 30.44; // average calendar days/month, used only to prorate a partial month
-    if(daysInWindow < calendarDaysPerMonth) base = base * (daysInWindow/calendarDaysPerMonth);
-  }
-  let adjusted = base * ((ps.capacityPct ?? 100)/100);
-  if(capacitySettings.adjustForHolidays){
-    const workingDaysPerYear = capacitySettings.daysPerMonth*12;
-    const spanStart = effFrom || rangeFrom;
-    const spanEnd = rangeTo;
-    const rangeDays = (spanStart && spanEnd) ? Math.max(1, Math.round((spanEnd-spanStart)/86400000)) : activeMonths*30;
-    const ptoProrated = (ps.ptoDays ?? 15) * (rangeDays/365);
-    let holidaysInRange = 0;
-    if(ps.country){
-      effectiveHolidays(ps.country, ps.city).forEach(dStr=>{
-        const d = new Date(dStr+'T00:00:00');
-        if((!spanStart || d>=spanStart) && (!spanEnd || d<=spanEnd)) holidaysInRange++;
-      });
-    }
-    const reductionFraction = Math.min(1, (ptoProrated+holidaysInRange)/workingDaysPerYear);
-    adjusted = adjusted * (1-reductionFraction);
-  }
-  return adjusted;
-}
-
 function renderCapacidad(filtered){
   const m = metrics(filtered);
-  const stdMonthly = capacitySettings.hoursPerDay * capacitySettings.daysPerMonth;
 
   const range = filtered.filter(r=>r.date).reduce((acc,r)=>{
     if(!acc.min || r.date<acc.min) acc.min=r.date;
@@ -3077,54 +3039,63 @@ function renderCapacidad(filtered){
     return acc;
   }, {min:null,max:null});
   const nMonths = monthsBetween(range.min, range.max);
+  const teorica = !capVista.descontar;
 
   const byPerson = {};
   m.list.filter(r=>!r.isQueue && !FORMER_EMPLOYEES.has(r.ownerKey) && !CAPACITY_FULLY_EXCLUDED.has(r.ownerKey)).forEach(r=>{
-    if(!byPerson[r.ownerKey]) byPerson[r.ownerKey] = {display:r.ownerDisplay, hours:0, cases:0, months:new Set()};
-    if(r.loe!==null) byPerson[r.ownerKey].hours += r.loe/60;
-    if(countsAsCase(r)) byPerson[r.ownerKey].cases++;
-    if(r.date) byPerson[r.ownerKey].months.add(periodKey(r.date,'month'));
+    const p = byPerson[r.ownerKey] = byPerson[r.ownerKey] || {display:r.ownerDisplay, utiles:0, cat:{produccion:0, soporte:0, rework:0}, months:new Set()};
+    if(tieneLoe(r)) p.cat[categoriaDe(r)] += r.loe;
+    p.utiles += minutosUtiles(r, capVista.reworks)/60;
+    if(r.date) p.months.add(periodKey(r.date,'month'));
   });
+  const horasDe = p => (p.cat.produccion + p.cat.soporte + p.cat.rework)/60;
+  Object.entries(byPerson).forEach(([key,p])=>{ p.disponibles = horasDisponiblesMeses(key, p.months, teorica); });
+  // Utilization of several people = their hours / their available hours (not an average of percentages)
+  const juntar = ps => { const cat = {produccion:0, soporte:0, rework:0}; let utiles = 0, disponibles = 0;
+    ps.forEach(p=>{ utiles += p.utiles; disponibles += p.disponibles; Object.keys(cat).forEach(c=>{ cat[c] += p.cat[c]; }); });
+    return { n: ps.length, cat, utiles, disponibles, pct: disponibles ? utiles/disponibles*100 : 0 }; };
 
   const opEntries = Object.entries(byPerson).filter(([key])=>!LEADERSHIP.has(key) && !(getAssignment(key)||{}).dedicated);
   const dedicatedEntries = Object.entries(byPerson).filter(([key])=>!LEADERSHIP.has(key) && (getAssignment(key)||{}).dedicated);
   const leadEntries = Object.entries(byPerson).filter(([key])=>LEADERSHIP.has(key));
-
-  const opPeople = opEntries.map(([,p])=>p).concat(dedicatedEntries.map(([,p])=>p));
-  const totalHours = opPeople.reduce((s,p)=>s+p.hours,0);
-  const rangeFrom = filters.from || range.min;
-  const rangeTo = filters.to || range.max;
-  const hasExplicitDateFilter = !!(filters.from && filters.to);
-  const teamCapacity = opEntries.concat(dedicatedEntries).reduce((s,[key])=>{
-    const p = byPerson[key];
-    return s + computeExpectedHours(key, stdMonthly, p.months.size || nMonths, rangeFrom, rangeTo, hasExplicitDateFilter);
-  }, 0);
-  const utilization = teamCapacity ? (totalHours/teamCapacity*100) : 0;
+  const enEquipo = opEntries.concat(dedicatedEntries);
+  const equipo = juntar(enEquipo.map(([,p])=>p));
+  const mesesVista = new Set(enEquipo.flatMap(([,p])=>[...p.months]));
+  const avisos = teorica && DISPON ? [] : avisosDisponibilidad(enEquipo.map(([k])=>k), mesesVista);
+  const etiqueta = (capVista.reworks ? ' (includes reworks)' : '') + (teorica ? ' (theoretical)' : '');
+  const grupoRows = Object.entries(TEAM_GROUPS).map(([gk,g])=>{
+    const ks = [g.leader, ...g.members].filter((k,i,a)=>byPerson[k] && !LEADERSHIP.has(k) && a.indexOf(k)===i && !(gk==='copywriters' && COPYWRITERS_EXCLUDE.has(k)));
+    if(!ks.length) return '';
+    const t = juntar(ks.map(k=>byPerson[k]));
+    return `<tr><td>${esc(g.label)}</td><td class="num">${t.n}</td><td class="num">${t.utiles.toFixed(0)} h</td><td class="num">${t.disponibles.toFixed(0)} h</td><td class="num"><strong>${t.pct.toFixed(0)}%</strong></td><td class="num">${pctRework(t.cat).toFixed(1)}%</td></tr>`;
+  }).join('');
 
   function buildRow([key,p], withSignal){
     const activeMonths = p.months.size || nMonths;
-    const expectedHours = computeExpectedHours(key, stdMonthly, activeMonths, rangeFrom, rangeTo, hasExplicitDateFilter);
-    const pctCap = expectedHours ? (p.hours/expectedHours*100) : 0;
+    const pctCap = p.disponibles ? (p.utiles/p.disponibles*100) : 0;
     let signal = { label:'Within range', cls:'ok' };
-    if(pctCap > 115) signal = { label:'Possible overload or over-logging', cls:'bad' };
+    if(!p.disponibles) signal = { label:'No available days', cls:'neutral' };
+    else if(pctCap > 115) signal = { label:'Possible overload or over-logging', cls:'bad' };
     else if(pctCap < 60) signal = { label:'Possible available capacity', cls:'warn' };
     const dualBadge = DUAL_ROLE_LEADERSHIP.has(key) ? ` <span class="badge" style="background:#eef2ff; color:#4338ca; font-size:10px;" title="Also holds a leadership/collaborator role">also leadership/collaborator</span>` : '';
-    const lowCapAiBtn = (aiVisible('capacity_note') && withSignal && expectedHours>0 && pctCap<aiAlertSettings.capacityIndividualThreshold)
+    const lowCapAiBtn = (aiVisible('capacity_note') && withSignal && p.disponibles>0 && pctCap<aiAlertSettings.capacityIndividualThreshold)
       ? ` <button class="btn small" style="font-size:10.5px; padding:2px 6px;" data-accion="nota-capacidad" data-valor="${esc(key)}">✨ AI check-in note</button>` : '';
-    return `<tr>
+    return withSignal ? `<tr>
       <td>${esc(p.display)}${dualBadge}</td>
-      <td class="num">${p.hours.toFixed(0)} h</td>
-      <td class="num">${activeMonths}</td>
-      <td class="num">${(p.hours/activeMonths).toFixed(0)} h/month</td>
-      ${withSignal ? `<td class="num">${pctCap.toFixed(0)}%</td><td><span class="badge ${signal.cls}">${signal.label}</span>${lowCapAiBtn}</td>` : ''}
-    </tr>`;
+      <td class="num">${p.utiles.toFixed(0)} h</td>
+      <td class="num">${p.disponibles.toFixed(0)} h</td>
+      <td class="num"><strong>${p.disponibles ? pctCap.toFixed(0)+'%' : '—'}</strong></td>
+      <td class="num">${horasDe(p) ? pctRework(p.cat).toFixed(1)+'%' : '—'}</td>
+      <td class="num">${activeMonths}</td><td><span class="badge ${signal.cls}">${signal.label}</span>${lowCapAiBtn}</td></tr>`
+      : `<tr><td>${esc(p.display)}${dualBadge}</td><td class="num">${horasDe(p).toFixed(0)} h</td><td class="num">${activeMonths}</td><td class="num">${(horasDe(p)/activeMonths).toFixed(0)} h/month</td></tr>`;
   }
+  const encabezado = `<th>Person</th><th>${capVista.reworks ? 'Hours (includes reworks)' : 'Production + support'}</th><th>Available hours</th><th>Utilization${etiqueta}</th><th>Reworks (% of hours)</th><th>Months active</th><th>Signal</th>`;
 
-  const opRows = opEntries.sort((a,b)=>b[1].hours-a[1].hours).map(e=>buildRow(e,true)).join('');
-  const dedicatedRows = dedicatedEntries.sort((a,b)=>b[1].hours-a[1].hours).map(e=>buildRow(e,true)).join('');
+  const opRows = opEntries.sort((a,b)=>horasDe(b[1])-horasDe(a[1])).map(e=>buildRow(e,true)).join('');
+  const dedicatedRows = dedicatedEntries.sort((a,b)=>horasDe(b[1])-horasDe(a[1])).map(e=>buildRow(e,true)).join('');
   // Team Coach: quien no es admin solo ve su alcance, así que las tablas vacías (de otros equipos) se ocultan.
   const soloLlenas = !!ME && ME.role !== 'owner';
-  const leadRows = leadEntries.sort((a,b)=>b[1].hours-a[1].hours).map(e=>buildRow(e,false)).join('')
+  const leadRows = leadEntries.sort((a,b)=>horasDe(b[1])-horasDe(a[1])).map(e=>buildRow(e,false)).join('')
     // Gus (Team Lead) does no casework of his own, so he never has hours in the source
     // files and would never appear in this table on data alone. Listed here as a plain
     // name row, with no hours/months/avg — those columns intentionally show a dash.
@@ -3132,32 +3103,32 @@ function renderCapacidad(filtered){
 
   return `
     <div class="card">
-      <h3>Capacity assumptions (editable)</h3>
-      <div style="display:flex; gap:20px; align-items:flex-end; flex-wrap:wrap;">
-        <div><label class="muted" style="font-size:11px; display:block; margin-bottom:4px;">Effective hours per day</label>
-          <input type="text" id="capHoursDay" value="${esc(capacitySettings.hoursPerDay)}" style="width:70px;"></div>
-        <div><label class="muted" style="font-size:11px; display:block; margin-bottom:4px;">Working days per month</label>
-          <input type="text" id="capDaysMonth" value="${esc(capacitySettings.daysPerMonth)}" style="width:70px;"></div>
-        <div class="muted" style="font-size:12.5px;">= <strong>${stdMonthly.toFixed(1)} h</strong> standard capacity per person / month</div>
-        <button class="btn" id="capApply">Apply</button>
-        <label style="font-size:12.5px; display:flex; align-items:center; gap:6px; margin-left:8px;">
-          <input type="checkbox" id="capAdjustHolidays" ${capacitySettings.adjustForHolidays?'checked':''}> Adjust for PTO/holidays
-        </label>
+      <h3>Capacity${etiqueta}</h3>
+      <div style="display:flex; gap:20px; align-items:center; flex-wrap:wrap;">
+        <label style="font-size:12.5px; display:flex; align-items:center; gap:6px;"><input type="checkbox" id="capDescontar" ${capVista.descontar?'checked':''}> Subtract PTO and holidays (Bamboo)</label>
+        <label style="font-size:12.5px; display:flex; align-items:center; gap:6px;"><input type="checkbox" id="capReworks" ${capVista.reworks?'checked':''}> Include reworks in utilization</label>
+        <span class="muted" style="font-size:12.5px;"><strong>${horasDia()} h</strong> effective per day${ME && ME.role==='owner' ? ' · <a href="../#/reglas">change it in Team Coach → Rules → Settings</a>' : ''}</span>
       </div>
-      <p class="muted" style="font-size:11.5px; margin-top:10px; margin-bottom:0;">This is your own assumption, not system data — it doesn't account for vacations, absences, part-time work, or non-billable time. Use it as a relative reference, not a staffing conclusion. It doesn't include people who are no longer on the team (see Data Quality / Assignments).</p>
-      ${capacitySettings.adjustForHolidays ? `<p class="muted" style="font-size:11.5px; margin-top:6px;">PTO/holiday adjustment is <strong>ON</strong> — expected hours per person are reduced based on their country/city holidays and prorated PTO days (set in Settings). The monthly capacity chart below still shows the unadjusted reference line.</p>` : ''}
+      <p class="muted" style="font-size:11.5px; margin-top:10px; margin-bottom:0;">Utilization = ${capVista.reworks ? 'production, support and rework hours' : 'production and support hours (all projects)'} ÷ available hours. Available hours = working days${teorica ? '' : ' − holidays of each country and city (moved ones included) − approved PTO'} × ${horasDia()} h, up to the last day with data (${esc(ultimoDiaConDatos())}). ${capVista.reworks ? 'The 1:1, By Groups and Monthly Meeting never include reworks.' : 'Reworks are shown apart, as % of all hours.'} People who are no longer on the team are not included.</p>
+      ${avisos.map(a=>`<p style="font-size:12px; margin:8px 0 0; padding:7px 10px; border-radius:6px; background:var(--warning-bg); color:var(--warning);">${esc(a)}</p>`).join('')}
     </div>
 
     <div class="kpi-grid">
-      <div class="kpi"><div class="lbl">Standard capacity / person / month</div><div class="val">${stdMonthly.toFixed(0)} h</div></div>
-      <div class="kpi"><div class="lbl">Active people — operational team</div><div class="val">${opPeople.length}</div></div>
-      <div class="kpi"><div class="lbl">Hours logged — operational team</div><div class="val">${totalHours.toFixed(0)} h</div></div>
-      <div class="kpi"><div class="lbl">Average utilization — operational team</div><div class="val">${utilization.toFixed(0)}%</div></div>
+      <div class="kpi"><div class="lbl">Team utilization${etiqueta}</div><div class="val">${equipo.pct.toFixed(0)}%</div></div>
+      <div class="kpi"><div class="lbl">${capVista.reworks ? 'Hours (includes reworks)' : 'Production + support hours'}</div><div class="val">${equipo.utiles.toFixed(0)} h</div></div>
+      <div class="kpi"><div class="lbl">Available hours${teorica ? ' (theoretical)' : ''}</div><div class="val">${equipo.disponibles.toFixed(0)} h</div></div>
+      <div class="kpi"><div class="lbl">Reworks (% of all hours)</div><div class="val">${pctRework(equipo.cat).toFixed(1)}%</div></div>
+      <div class="kpi"><div class="lbl">Active people — operational team</div><div class="val">${equipo.n}</div></div>
     </div>
 
+    ${grupoRows ? `<div class="card">
+      <h3>Utilization by group${etiqueta}</h3>
+      <table><thead><tr><th>Group</th><th>People</th><th>${capVista.reworks ? 'Hours (includes reworks)' : 'Production + support'}</th><th>Available hours</th><th>Utilization${etiqueta}</th><th>Reworks (% of hours)</th></tr></thead><tbody>${grupoRows}</tbody></table>
+    </div>` : ''}
+
     <div class="chart-card">
-      <h3>Hours logged per month vs. team capacity</h3>
-      <div class="chart-sub">Operational team only. Team capacity = active people that month × ${stdMonthly.toFixed(0)} h. It's a reference, not a real cap.</div>
+      <h3>Hours per month vs. available hours${etiqueta}</h3>
+      <div class="chart-sub">Operational team only. ${capVista.reworks ? 'Includes reworks.' : 'Production and support.'} The line adds up the available hours of the people active that month.</div>
       <div class="chart-wrap"><canvas id="chartCapacityVsHours"></canvas></div>
     </div>
 
@@ -3168,22 +3139,22 @@ function renderCapacidad(filtered){
     </div>
 
     ${opRows || !soloLlenas ? `<div class="card">
-      <h3>Operational team — flexible roster (filtered range)</h3>
-      <table><thead><tr><th>Person</th><th>Total hours</th><th>Months active</th><th>Avg h/month</th><th>% of standard capacity</th><th>Signal</th></tr></thead>
-      <tbody>${opRows || '<tr><td colspan="6" class="empty">No data for this filter.</td></tr>'}</tbody></table>
-      <p class="muted" style="font-size:11.5px; margin-top:10px;">"Signal" is a reference to review, not a performance conclusion — factors like vacations, leave, or work outside these projects aren't accounted for here.</p>
+      <h3>Operational team — flexible roster (filtered range)${etiqueta}</h3>
+      <table><thead><tr>${encabezado}</tr></thead>
+      <tbody>${opRows || '<tr><td colspan="7" class="empty">No data for this filter.</td></tr>'}</tbody></table>
+      <p class="muted" style="font-size:11.5px; margin-top:10px;">"Signal" is a reference to review, not a performance conclusion — ${teorica ? 'here vacations, holidays and leave are not subtracted' : 'work outside these projects is not accounted for here'}.</p>
     </div>` : ''}
 
     ${dedicatedRows || !soloLlenas ? `<div class="card">
-      <h3>Dedicated teams — SEO and Copywriting</h3>
-      <p class="muted" style="font-size:12px; margin-bottom:10px;">They don't jump to other projects, so here the capacity % is a direct signal: a low number is real available capacity, not work done elsewhere.</p>
-      <table><thead><tr><th>Person</th><th>Total hours</th><th>Months active</th><th>Avg h/month</th><th>% of standard capacity</th><th>Signal</th></tr></thead>
-      <tbody>${dedicatedRows || '<tr><td colspan="6" class="empty">No data for this filter.</td></tr>'}</tbody></table>
+      <h3>Dedicated teams — SEO and Copywriting${etiqueta}</h3>
+      <p class="muted" style="font-size:12px; margin-bottom:10px;">They don't jump to other projects, so here utilization is a direct signal: a low number is real available capacity, not work done elsewhere.</p>
+      <table><thead><tr>${encabezado}</tr></thead>
+      <tbody>${dedicatedRows || '<tr><td colspan="7" class="empty">No data for this filter.</td></tr>'}</tbody></table>
     </div>` : ''}
 
     ${leadRows || !soloLlenas ? `<div class="card">
       <h3>Leadership and management</h3>
-      <p class="muted" style="font-size:12px; margin-bottom:10px;">Their role includes management/coordination in addition to their own cases — the standard capacity % signal doesn't apply to them since it's not comparable to a full-time caseworker.</p>
+      <p class="muted" style="font-size:12px; margin-bottom:10px;">Their role includes management/coordination in addition to their own cases — the utilization signal doesn't apply to them since it's not comparable to a full-time caseworker.</p>
       <table><thead><tr><th>Person</th><th>Total hours</th><th>Months active</th><th>Avg h/month</th></tr></thead>
       <tbody>${leadRows || '<tr><td colspan="4" class="empty">No own cases recorded for this filter.</td></tr>'}</tbody></table>
     </div>` : ''}
@@ -3211,7 +3182,7 @@ function renderIndividualBreakdownCard(filtered){
       return `<div style="border:1px solid var(--border); border-radius:8px; padding:8px 10px 6px; width:250px;">
         <div style="font-size:12px; font-weight:600; margin-bottom:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${esc(p.display)}">${esc(p.display)}${dualBadge}</div>
         <div style="height:100px;"><canvas id="indivChart_${safeId(key)}"></canvas></div>
-        <div style="text-align:right; margin-top:3px;"><span class="badge" style="background:${pctBg}; color:${pctColor};" title="Latest month: % of standard capacity">${latestPct}%</span></div>
+        <div style="text-align:right; margin-top:3px;"><span class="badge" style="background:${pctBg}; color:${pctColor};" title="Latest month: hours ÷ available hours">${latestPct}%${capVista.reworks ? ' · includes reworks' : ''}</span></div>
       </div>`;
     };
     if(capIndivState.grouped){
@@ -3229,8 +3200,8 @@ function renderIndividualBreakdownCard(filtered){
 
   return `
     <div class="card">
-      <h3>Individual breakdown</h3>
-      <p class="muted" style="font-size:12px; margin-bottom:10px;">Completed cases and % of standard capacity per person, month by month — a quick visual read across the whole team instead of filtering one person at a time.</p>
+      <h3>Individual breakdown${(capVista.reworks ? ' (includes reworks)' : '') + (capVista.descontar ? '' : ' (theoretical)')}</h3>
+      <p class="muted" style="font-size:12px; margin-bottom:10px;">Completed cases and utilization per person, month by month — a quick visual read across the whole team instead of filtering one person at a time.</p>
       <p class="muted" style="font-size:11.5px; margin-bottom:10px;">Shows the operational (rotating) team by default — dedicated SEO/Copywriting and MS-Ops-only people are left out here since their capacity isn't comparable (see the "Dedicated teams" table above). Select someone by name in the person filter above to bring them into this view.</p>
       <div style="display:flex; gap:16px; align-items:center; flex-wrap:wrap; margin-bottom:14px;">
         <label style="font-size:12.5px; display:flex; align-items:center; gap:6px; ${data && data.explicitFilterActive ? 'opacity:.5;' : ''}">Months to show
@@ -3249,7 +3220,6 @@ function renderIndividualBreakdownCard(filtered){
 
 async function saveSettings(){
   const payload = {
-    capacitySettings,
     aiAlertSettings,
     customTypeMap: CUSTOM_TYPE_MAP,
     customTypeSystem: CUSTOM_TYPE_SYSTEM,
@@ -3258,7 +3228,7 @@ async function saveSettings(){
     leadership: Array.from(LEADERSHIP),
     dualRoleLeadership: Array.from(DUAL_ROLE_LEADERSHIP),
     capacityFullyExcluded: Array.from(CAPACITY_FULLY_EXCLUDED),
-    peopleSettings: PEOPLE_SETTINGS,
+    ...(AJUSTES_LOCALES ? { peopleSettings: AJUSTES_LOCALES } : {}),   // Cambio 61: only until they are moved to the database
     anthropicApiKey: ANTHROPIC_API_KEY || ''
   };
   try{ await window.storage.set('meta:settings', JSON.stringify(payload), false); }catch(e){ console.error('Error saving settings', e); }
@@ -3268,7 +3238,6 @@ async function loadSettings(){
     const res = await window.storage.get('meta:settings', false);
     if(!res) return;
     const s = JSON.parse(res.value);
-    if(s.capacitySettings) capacitySettings = {...capacitySettings, ...s.capacitySettings};
     if(s.aiAlertSettings) aiAlertSettings = {...aiAlertSettings, ...s.aiAlertSettings};
     if(s.customTypeMap){ CUSTOM_TYPE_MAP = s.customTypeMap; rebuildTypeMap(); }
     if(s.customTypeSystem) CUSTOM_TYPE_SYSTEM = s.customTypeSystem;
@@ -3277,7 +3246,7 @@ async function loadSettings(){
     if(s.leadership) LEADERSHIP = new Set(s.leadership);
     if(s.dualRoleLeadership) DUAL_ROLE_LEADERSHIP = new Set(s.dualRoleLeadership);
     if(s.capacityFullyExcluded) CAPACITY_FULLY_EXCLUDED = new Set(s.capacityFullyExcluded);
-    if(s.peopleSettings) PEOPLE_SETTINGS = s.peopleSettings;
+    if(s.peopleSettings && Object.keys(s.peopleSettings).length) AJUSTES_LOCALES = s.peopleSettings;
     if(s.anthropicApiKey && !window.AI_PROXY) ANTHROPIC_API_KEY = s.anthropicApiKey;
   }catch(e){ console.error('Error loading settings', e); }
 }
@@ -3476,21 +3445,18 @@ async function draftCapacityNote(ownerKey){
   const personRecs = filtered.filter(r=>!r.isQueue && r.ownerKey===ownerKey);
   if(!personRecs.length){ alert('No casework data for this person in the current filter.'); return; }
   const display = personRecs[0].ownerDisplay;
-  const stdMonthly = capacitySettings.hoursPerDay * capacitySettings.daysPerMonth;
   const byMonth = {};
   personRecs.forEach(r=>{
     if(!r.date) return;
     const mk = periodKey(r.date, 'month');
-    if(!byMonth[mk]) byMonth[mk] = 0;
-    if(r.loe!==null && !isNaN(r.loe)) byMonth[mk] += r.loe/60;
+    byMonth[mk] = (byMonth[mk]||0) + minutosUtiles(r, capVista.reworks)/60;
   });
   const mkeys = Object.keys(byMonth).sort();
   if(!mkeys.length){ alert(`No dated casework for ${display} in the current filter.`); return; }
   const monthLines = mkeys.map(mk=>{
-    const range = monthRangeFromKey(mk);
-    const expected = computeExpectedHours(ownerKey, stdMonthly, 1, range.from, range.to, true);
+    const expected = horasDisponiblesMeses(ownerKey, [mk], !capVista.descontar);
     const pctCap = expected ? (byMonth[mk]/expected*100) : 0;
-    return `- ${monthFullLabel(mk)}: ${byMonth[mk].toFixed(0)}h logged (${pctCap.toFixed(0)}% of standard capacity)`;
+    return `- ${monthFullLabel(mk)}: ${byMonth[mk].toFixed(0)}h of ${expected.toFixed(0)}h available (${pctCap.toFixed(0)}%)`;
   }).join('\n');
   const modal = document.getElementById('modalRoot');
   modal.innerHTML = `
@@ -3505,7 +3471,7 @@ async function draftCapacityNote(ownerKey){
       </div>
     </div>`;
   try{
-    const prompt = `You are helping a team lead at a digital marketing operations company draft a short, friendly check-in note for a specialist named ${display}, whose logged hours have recently been below standard monthly capacity. This is NOT a performance criticism — low capacity utilization usually means blocked work, an assignment gap, or something outside their control, not underperformance. Write it directly to ${display} in second person, warm and curious rather than accusatory, 100-150 words: briefly mention the pattern and ask an open question about whether anything is blocking their workload or whether they need more assignments. No greeting or signature, just the body text.\n\nRecent monthly capacity:\n${monthLines}`;
+    const prompt = `You are helping a team lead at a digital marketing operations company draft a short, friendly check-in note for a specialist named ${display}, whose logged hours have recently been below their available hours (${capVista.descontar ? 'holidays and approved PTO are already subtracted' : 'holidays and PTO are NOT subtracted'}; ${capVista.reworks ? 'rework hours are included' : 'rework hours are not included'}). This is NOT a performance criticism — low capacity utilization usually means blocked work, an assignment gap, or something outside their control, not underperformance. Write it directly to ${display} in second person, warm and curious rather than accusatory, 100-150 words: briefly mention the pattern and ask an open question about whether anything is blocking their workload or whether they need more assignments. No greeting or signature, just the body text.\n\nRecent monthly capacity:\n${monthLines}`;
     const reply = await callClaude(prompt, { feature:'capacity_note', model:'claude-sonnet-5', maxTokens: 400 });
     const body = document.getElementById('capacityNoteBody');
     if(body){
@@ -3537,7 +3503,7 @@ async function draftGroupCapacityNote(groupKey){
     <div class="modal-overlay">
       <div class="modal">
         <h2>AI alert for ${esc(g.leaderDisplay)} — ${esc(g.label)}</h2>
-        <p class="muted" style="font-size:12px;">Group is at ${latestPct}% of standard capacity this month (below the ${aiAlertSettings.capacityGroupThreshold}% threshold). Review and edit before sending.</p>
+        <p class="muted" style="font-size:12px;">Group is at ${latestPct}% of its available hours this month (below the ${aiAlertSettings.capacityGroupThreshold}% threshold). Review and edit before sending.</p>
         <div id="groupNoteBody" class="muted">Generating…</div>
         <div style="margin-top:16px; display:flex; gap:8px; justify-content:flex-end;">
           <button class="btn" data-accion="cerrar-modal">Close</button>
@@ -3545,8 +3511,8 @@ async function draftGroupCapacityNote(groupKey){
       </div>
     </div>`;
   try{
-    const memberList = memberLines.map(m=>`- ${m.display}: ${m.pct}% of standard capacity`).join('\n');
-    const prompt = `You are helping a team lead at a digital marketing operations company give direct, data-grounded feedback to ${g.leaderDisplay}, who leads the "${g.label}" group. The group's overall capacity utilization this month is ${latestPct}%, below the ${aiAlertSettings.capacityGroupThreshold}% target. Below is each member's individual capacity %. Write a short note (120-170 words) directly to ${g.leaderDisplay} in second person: state the group's number plainly, name specifically which member(s) are pulling the average down with their numbers (${draggingDown.map(m=>m.display).join(', ') || 'none clearly below the mark individually — the shortfall is spread across the group'}), and end with one concrete, fair next step (e.g. checking in with them, redistributing work). Be assertive and specific with the data, not vague or softened, but stay fair and not accusatory — this is a fellow team lead getting real information, not someone being reprimanded. No greeting or signature, just the body text.\n\nMember capacity this month:\n${memberList}`;
+    const memberList = memberLines.map(m=>`- ${m.display}: ${m.pct}% of available hours`).join('\n');
+    const prompt = `You are helping a team lead at a digital marketing operations company give direct, data-grounded feedback to ${g.leaderDisplay}, who leads the "${g.label}" group. The group's overall capacity utilization this month is ${latestPct}%, below the ${aiAlertSettings.capacityGroupThreshold}% target. Below is each member's individual %. These numbers are production and support hours over available hours; holidays and approved PTO are already subtracted and rework hours are not included. Write a short note (120-170 words) directly to ${g.leaderDisplay} in second person: state the group's number plainly, name specifically which member(s) are pulling the average down with their numbers (${draggingDown.map(m=>m.display).join(', ') || 'none clearly below the mark individually — the shortfall is spread across the group'}), and end with one concrete, fair next step (e.g. checking in with them, redistributing work). Be assertive and specific with the data, not vague or softened, but stay fair and not accusatory — this is a fellow team lead getting real information, not someone being reprimanded. No greeting or signature, just the body text.\n\nMember capacity this month:\n${memberList}`;
     const reply = await callClaude(prompt, { feature:'group_capacity_note', model:'claude-sonnet-5', maxTokens: 450 });
     const body = document.getElementById('groupNoteBody');
     if(body){
@@ -3563,36 +3529,24 @@ async function draftGroupCapacityNote(groupKey){
 
 function mountCapacityCharts(filtered){
   destroyCharts();
-  const applyBtn = document.getElementById('capApply');
-  if(applyBtn) applyBtn.onclick = ()=>{
-    const h = parseFloat(document.getElementById('capHoursDay').value.replace(',','.'));
-    const d = parseFloat(document.getElementById('capDaysMonth').value.replace(',','.'));
-    if(h>0 && d>0){ capacitySettings = {...capacitySettings, hoursPerDay:h, daysPerMonth:d}; saveSettings(); renderTabContent(); }
-  };
-  const adjustBox = document.getElementById('capAdjustHolidays');
-  if(adjustBox) adjustBox.onchange = ()=>{
-    capacitySettings = {...capacitySettings, adjustForHolidays: adjustBox.checked};
-    saveSettings(); renderTabContent();
-  };
+  [['capDescontar','descontar'],['capReworks','reworks']].forEach(([id,k])=>{ const c = document.getElementById(id); if(c) c.onchange = ()=>{ capVista[k] = c.checked; renderTabContent(); }; });
 
   const m = metrics(filtered);
   const opList = m.list.filter(r=>r.date && !r.isQueue && !FORMER_EMPLOYEES.has(r.ownerKey) && !LEADERSHIP.has(r.ownerKey) && !CAPACITY_FULLY_EXCLUDED.has(r.ownerKey));
   const { keys, byPeriod } = buildTrendData(opList, 'month');
   const labels = keys.map(k=>periodLabel(k,'month'));
-  const stdMonthly = capacitySettings.hoursPerDay * capacitySettings.daysPerMonth;
 
-  const hoursData = keys.map(k=> +(byPeriod[k].loe/60).toFixed(1));
-  const headcountByMonth = keys.map(k=>{
-    const peopleInMonth = new Set(opList.filter(r=>periodKey(r.date,'month')===k).map(r=>r.ownerKey));
-    return peopleInMonth.size;
-  });
-  const capacityData = headcountByMonth.map(n=> +(n*stdMonthly).toFixed(0));
+  const porMes = {}; keys.forEach(k=>{ porMes[k] = { min:0, gente:new Set() }; });
+  opList.forEach(r=>{ const o = porMes[periodKey(r.date,'month')]; if(o){ o.min += minutosUtiles(r, capVista.reworks); o.gente.add(r.ownerKey); } });
+  const hoursData = keys.map(k=> +(porMes[k].min/60).toFixed(1));
+  const headcountByMonth = keys.map(k=>porMes[k].gente.size);
+  const capacityData = keys.map(k=> +[...porMes[k].gente].reduce((s,p)=> s + horasDisponiblesMeses(p, [k], !capVista.descontar), 0).toFixed(0));
   const casesData = keys.map(k=>byPeriod[k].cases);
 
   chartInstances.capacityVsHours = new Chart(document.getElementById('chartCapacityVsHours'), {
     data:{ labels, datasets:[
-      { type:'bar', label:'Hours logged', data:hoursData, backgroundColor:'#2F6FED', order:2 },
-      { type:'line', label:'Team capacity (reference)', data:capacityData, borderColor:'#D64545', borderDash:[6,4], pointRadius:0, tension:0, order:1 }
+      { type:'bar', label: capVista.reworks ? 'Hours (includes reworks)' : 'Production + support hours', data:hoursData, backgroundColor:'#2F6FED', order:2 },
+      { type:'line', label: capVista.descontar ? 'Available hours' : 'Available hours (theoretical)', data:capacityData, borderColor:'#D64545', borderDash:[6,4], pointRadius:0, tension:0, order:1 }
     ]},
     options:{ responsive:true, maintainAspectRatio:false,
       plugins:{ legend:{ position:'bottom', labels:{boxWidth:10, font:{size:11}} } },
@@ -3662,7 +3616,6 @@ const PROJECT_COLUMN_GROUPS = new Set(['code_runners','web_rangers','bug_hunters
 const PROJECT_COL_ORDER = ['Site Services','CodeRoad Internal - LP','CodeRoad Internal - Postings','CodeRoad Internal - Reworks','CodeRoad Internal - Core SEO','CodeRoad Internal - Frontline','CodeRoad Internal - Blogs','CodeRoad Internal - Audit','CodeRoad Internal - PPR SEO','CodeRoad Internal - Design Grooming','CodeRoad Internal - Via Slack','CodeRoad Internal - MS Ops Support','CodeRoad Internal - Studio'];
 function buildGroupBreakdown(filtered, monthsCount){
   const m = metrics(filtered);
-  const stdMonthly = capacitySettings.hoursPerDay * capacitySettings.daysPerMonth;
 
   // Only people who are actually part of a defined TEAM_GROUPS group (leader
   // or member) are considered here — this tab is specifically about Gus's
@@ -3697,9 +3650,9 @@ function buildGroupBreakdown(filtered, monthsCount){
     if(!eligible[r.ownerKey] || !r.date) return;
     const mk = `${r.date.getFullYear()}-${String(r.date.getMonth()+1).padStart(2,'0')}`;
     if(!bucket[r.ownerKey]) bucket[r.ownerKey] = {};
-    if(!bucket[r.ownerKey][mk]) bucket[r.ownerKey][mk] = {cases:0, hours:0, proj:{}, cat:{produccion:0, soporte:0, rework:0}};
+    if(!bucket[r.ownerKey][mk]) bucket[r.ownerKey][mk] = {cases:0, hours:0, utiles:0, proj:{}, cat:{produccion:0, soporte:0, rework:0}};
     if(countsAsCase(r)){ bucket[r.ownerKey][mk].cases++; bucket[r.ownerKey][mk].proj[r.project] = (bucket[r.ownerKey][mk].proj[r.project]||0) + 1; }
-    if(r.loe!==null && !isNaN(r.loe)){ bucket[r.ownerKey][mk].hours += r.loe/60; bucket[r.ownerKey][mk].cat[categoriaDe(r)] += r.loe; }
+    if(r.loe!==null && !isNaN(r.loe)){ bucket[r.ownerKey][mk].hours += r.loe/60; bucket[r.ownerKey][mk].utiles += minutosUtiles(r)/60; bucket[r.ownerKey][mk].cat[categoriaDe(r)] += r.loe; }
   });
 
   function expectedForWindow(key, moStart, moEnd){
@@ -3708,21 +3661,22 @@ function buildGroupBreakdown(filtered, monthsCount){
       if(filters.from && filters.from > s) s = filters.from;
       if(filters.to && filters.to < e) e = filters.to;
     }
-    return computeExpectedHours(key, stdMonthly, 1, s, e, true);
+    return horasDisponibles(key, s, e);
   }
 
   const perPerson = {};
   keys.forEach(key=>{
     const casesByMonth = months.map(mo => (bucket[key] && bucket[key][mo.key]) ? bucket[key][mo.key].cases : 0);
     const hoursByMonth = months.map(mo => (bucket[key] && bucket[key][mo.key]) ? bucket[key][mo.key].hours : 0);
+    const utilesByMonth = months.map(mo => (bucket[key] && bucket[key][mo.key]) ? bucket[key][mo.key].utiles : 0); // Cambio 61: without reworks
     const pctByMonth = months.map((mo,i)=>{
       const expected = expectedForWindow(key, mo.start, mo.end);
-      return expected ? +(hoursByMonth[i]/expected*100).toFixed(0) : 0;
+      return expected ? +(utilesByMonth[i]/expected*100).toFixed(0) : 0;
     });
     const projTotals = {};
     const cat = {produccion:0, soporte:0, rework:0}; // Cambio 39: minutes by category over the period (summed in minutes so rounding matches the other tabs)
     months.forEach(mo=>{ const b = bucket[key] && bucket[key][mo.key]; if(b && b.proj) Object.entries(b.proj).forEach(([pr,c])=>{ projTotals[pr] = (projTotals[pr]||0)+c; }); if(b) Object.keys(cat).forEach(c=>{ cat[c] += b.cat[c]; }); });
-    perPerson[key] = { display: eligible[key], casesByMonth, hoursByMonth, pctByMonth, projTotals, cat };
+    perPerson[key] = { display: eligible[key], casesByMonth, hoursByMonth, utilesByMonth, pctByMonth, projTotals, cat };
   });
 
   const groupData = {};
@@ -3733,8 +3687,9 @@ function buildGroupBreakdown(filtered, monthsCount){
     const countKeys = gk==='copywriters' ? allKeys.filter(k=>!COPYWRITERS_EXCLUDE.has(k)) : allKeys;
     const casesByMonth = months.map((mo,i)=> countKeys.reduce((s,k)=> s + (perPerson[k]?perPerson[k].casesByMonth[i]:0), 0));
     const hoursByMonth = months.map((mo,i)=> countKeys.reduce((s,k)=> s + (perPerson[k]?perPerson[k].hoursByMonth[i]:0), 0));
+    const utilesByMonth = months.map((mo,i)=> countKeys.reduce((s,k)=> s + (perPerson[k]?perPerson[k].utilesByMonth[i]:0), 0));
     const expectedByMonth = months.map(mo=> countKeys.reduce((s,k)=> s + expectedForWindow(k, mo.start, mo.end), 0));
-    const pctByMonth = expectedByMonth.map((exp,i)=> exp ? +(hoursByMonth[i]/exp*100).toFixed(0) : 0);
+    const pctByMonth = expectedByMonth.map((exp,i)=> exp ? +(utilesByMonth[i]/exp*100).toFixed(0) : 0);
     const totalCases = casesByMonth.reduce((a,b)=>a+b,0);
     const totalHours = hoursByMonth.reduce((a,b)=>a+b,0);
     const totalExpected = expectedByMonth.reduce((a,b)=>a+b,0);
@@ -3756,7 +3711,7 @@ function buildGroupBreakdown(filtered, monthsCount){
       label: g.label, leader: g.leader, leaderDisplay: eligible[g.leader]||niceName(g.leader),
       memberKeys, tableKeys, leadInTable, // memberKeys (without the lead) = the AI note written to the lead
       allKeys, countKeys, casesByMonth, hoursByMonth, pctByMonth,
-      totalCases, totalHours, cat, avgPct: totalExpected ? +(totalHours/totalExpected*100).toFixed(0) : 0
+      totalCases, totalHours, cat, avgPct: totalExpected ? +(utilesByMonth.reduce((a,b)=>a+b,0)/totalExpected*100).toFixed(0) : 0
     };
   });
 
@@ -3789,9 +3744,9 @@ function celdasHoras(cases, cat){
   const total = cat.produccion + cat.soporte + cat.rework;
   const f = v => v ? (v/60).toFixed(1) : '<span class="muted">–</span>';
   return `<td class="num">${(total/60).toFixed(1)}</td><td class="num">${f(cat.produccion)}</td><td class="num">${f(cat.soporte)}</td><td class="num">${f(cat.rework)}</td>`
-    + `<td class="num">${total ? ((cat.soporte+cat.rework)/total*100).toFixed(1)+'%' : '—'}</td><td class="num">${cases ? (cat.produccion/cases).toFixed(1) : '—'}</td>`;
+    + `<td class="num">${total ? ((cat.soporte+cat.rework)/total*100).toFixed(1)+'%' : '—'}</td><td class="num">${total ? pctRework(cat).toFixed(1)+'%' : '—'}</td><td class="num">${cases ? (cat.produccion/cases).toFixed(1) : '—'}</td>`;
 }
-const ENCABEZADO_HORAS = '<th>Hours</th><th>Production</th><th>Support</th><th>Reworks</th><th>% support + reworks</th><th>Production min/case</th>';
+const ENCABEZADO_HORAS = '<th>Hours</th><th>Production</th><th>Support</th><th>Reworks</th><th>% support + reworks</th><th>% reworks</th><th>Production min/case</th>';
 function renderGrupos(filtered){
   const data = buildGroupBreakdown(filtered, groupViewState.months);
 
@@ -3842,11 +3797,11 @@ function renderGrupos(filtered){
         <div class="kpi-grid" style="flex:1; min-width:220px;">
           <div class="kpi"><div class="lbl">Total cases (period)</div><div class="val">${g.totalCases}</div></div>
           <div class="kpi"><div class="lbl">Hours (period)</div><div class="val">${g.totalHours.toFixed(1)} h</div><div class="muted" style="font-size:11px;">Production ${(g.cat.produccion/60).toFixed(1)} · Support ${(g.cat.soporte/60).toFixed(1)} · Reworks ${(g.cat.rework/60).toFixed(1)} · ${pct(pctSoporteRework({...g.cat, total: g.cat.produccion+g.cat.soporte+g.cat.rework}))} support + reworks · ${g.totalCases ? (g.cat.produccion/g.totalCases).toFixed(1) : '—'} min/case</div></div>
-          <div class="kpi"><div class="lbl">Latest month capacity</div><div class="val">${pctBadge(latestPct)}</div></div>
+          <div class="kpi"><div class="lbl">Latest month utilization</div><div class="val">${pctBadge(latestPct)}</div><div class="muted" style="font-size:11px;">without reworks (${pctRework(g.cat).toFixed(1)}% of the period's hours)</div></div>
         </div>
       </div>
       <table><thead><tr><th>Member</th>${g.projectCols.map(pr=>`<th>${esc(pr.replace('CodeRoad Internal - ',''))}</th>`).join('')}<th>${g.projectCols.length?'Total cases':'Cases (period)'}</th>${ENCABEZADO_HORAS}${gk==='copywriters'?'<th>Deliverables used</th><th>Avg / day</th>':''}<th>Latest month %</th></tr></thead>
-      <tbody>${memberRows ? memberRows + totalsRow : `<tr><td colspan="${9+g.projectCols.length+(gk==='copywriters'?2:0)}" class="empty">No individual case data for this filter.</td></tr>`}</tbody></table>
+      <tbody>${memberRows ? memberRows + totalsRow : `<tr><td colspan="${10+g.projectCols.length+(gk==='copywriters'?2:0)}" class="empty">No individual case data for this filter.</td></tr>`}</tbody></table>
       ${gk==='copywriters' ? '<p class="muted" style="font-size:11.5px; margin-top:6px;">Deliverables used and Avg / day only include rows that carry that column (uploads from October 2026 on), in Completed, Approval or Contributor Review, by Copy Completed Date. Avg / day = deliverables used ÷ days with entries.</p>' + cwMonthly + cwDetail : ''}
     </div>`;
   }).join('');
@@ -3854,7 +3809,7 @@ function renderGrupos(filtered){
   return `
     <div class="card">
       <h3>By Groups — internal collaborator teams</h3>
-      <p class="muted" style="font-size:12px; margin-bottom:6px;">Gus's internal org structure for team reviews, one chart per group, kept separate from client-facing Trends. Each group's chart combines its leader's and members' completed cases and % of standard capacity.</p>
+      <p class="muted" style="font-size:12px; margin-bottom:6px;">Gus's internal org structure for team reviews, one chart per group, kept separate from client-facing Trends. Each group's chart combines its leader's and members' completed cases and utilization: production and support hours ÷ available hours (working days − holidays − approved PTO, × ${horasDia()} h). Reworks are never included; they have their own column.</p>
       <p class="muted" style="font-size:11.5px; margin-bottom:10px;">SEO is included here as its own group, measured only against itself — that's a fair comparison since Capacity's default view is what keeps dedicated/non-rotating people out of the operational team's numbers. A group whose people aren't present in any tracked source file yet isn't shown here.</p>
       <div style="display:flex; gap:16px; align-items:center; flex-wrap:wrap; margin-bottom:14px;">
         <label style="font-size:12.5px; display:flex; align-items:center; gap:6px;">Range
@@ -4008,7 +3963,6 @@ function buildMonthlyMeeting(monthKey, scope){
   const range = monthRangeFromKey(monthKey);
   const prevKey = monthKeyMinus1(monthKey);
   const prevRange = monthRangeFromKey(prevKey);
-  const stdMonthly = capacitySettings.hoursPerDay * capacitySettings.daysPerMonth;
 
   const monthList = allRecords().filter(r=>isCounted(r) && r.date && r.date>=range.from && r.date<=range.to && inScope(r));
   const prevList = allRecords().filter(r=>isCounted(r) && r.date && r.date>=prevRange.from && r.date<=prevRange.to && inScope(r));
@@ -4041,11 +3995,12 @@ function buildMonthlyMeeting(monthKey, scope){
     const cases = recs.filter(countsAsCase).length;
     const hours = recs.filter(r=>r.loe!==null && !isNaN(r.loe)).reduce((s,r)=>s+r.loe,0)/60;
     const projCounts = groupCount(recs, r=>r.project);
-    const expected = computeExpectedHours(key, stdMonthly, 1, range.from, range.to, true);
-    const capPct = expected ? (hours/expected*100) : null;
-    const prevExpected = computeExpectedHours(key, stdMonthly, 1, prevRange.from, prevRange.to, true);
+    // Cambio 61: production and support over available hours; reworks apart
+    const expected = horasDisponibles(key, range.from, range.to);
+    const capPct = expected ? (recs.reduce((s,r)=>s+minutosUtiles(r),0)/60/expected*100) : null;
+    const prevExpected = horasDisponibles(key, prevRange.from, prevRange.to);
     const prevRecs = prevList.filter(r=>r.ownerKey===key && !r.isQueue);
-    const prevHours = prevRecs.filter(r=>r.loe!==null && !isNaN(r.loe)).reduce((s,r)=>s+r.loe,0)/60;
+    const prevHours = prevRecs.reduce((s,r)=>s+minutosUtiles(r),0)/60;
     // Someone with no work in the previous month (new hire, or back from leave) has nothing to
     // compare against: comparing them with 0 hours made them look like the "most improved".
     const ps0 = getPersonSettings(key);
@@ -4092,9 +4047,9 @@ function buildMonthlyMeeting(monthKey, scope){
   const isCaseRow = r => !followUpKind(r);
   const projAgg = list => { const a = {};
     list.filter(r=>!r.isQueue).forEach(r=>{
-      const o = a[r.project] = a[r.project] || { cases:0, hours:0, loeSum:0, people:new Set() };
+      const o = a[r.project] = a[r.project] || { cases:0, hours:0, rw:0, loeSum:0, people:new Set() };
       if(isCaseRow(r)){ o.cases++; if(r.loe!==null && !isNaN(r.loe)) o.loeSum += r.loe; }
-      if(r.loe!==null && !isNaN(r.loe)) o.hours += r.loe/60;
+      if(r.loe!==null && !isNaN(r.loe)){ o.hours += r.loe/60; if(categoriaDe(r)==='rework') o.rw += r.loe/60; }
       o.people.add(r.ownerKey);
     }); return a; };
   // QA is only done on Landing Pages, so a QA row whose Type is empty or not in the Type -> Project table counts as Landing Pages.
@@ -4105,7 +4060,7 @@ function buildMonthlyMeeting(monthKey, scope){
   const curP = projAgg(monthList), prevP = projAgg(prevList), curQ = qaAgg(qaMonth), prevQ = qaAgg(qaPrev);
   const pctChange = (c,p)=> p>0 ? (c-p)/p*100 : null;
   const projectHighlights = Object.keys(Object.assign({}, curP, prevP)).map(proj=>{
-    const c = curP[proj] || { cases:0, hours:0, loeSum:0, people:new Set() }, p = prevP[proj] || { cases:0, hours:0, loeSum:0, people:new Set() };
+    const c = curP[proj] || { cases:0, hours:0, rw:0, loeSum:0, people:new Set() }, p = prevP[proj] || { cases:0, hours:0, rw:0, loeSum:0, people:new Set() };
     const avgLoe = c.cases ? c.loeSum/c.cases : null, prevAvgLoe = p.cases ? p.loeSum/p.cases : null;
     const q = curQ[proj] || null, pq = prevQ[proj] || null;
     const qRate = q && q.total ? q.bad/q.total*100 : null, pqRate = pq && pq.total ? pq.bad/pq.total*100 : null;
@@ -4167,12 +4122,12 @@ function buildMonthlyMeeting(monthKey, scope){
     const good = withCap && buckets.ok/withCap>=0.7 && !(qaDelta!==null && qaDelta>=2) && !(casesPct!==null && casesPct<=-20);
     if(watch) tone='watch'; else if(good) tone='good';
     return Object.assign({ label, people: ppl.length, buckets, withCap, maxCap,
-      cases:c.cases, prevCases:p.cases, casesPct, hours:c.hours, prevHours:p.hours, hoursPct, avgLoe, prevAvgLoe, loePct,
+      cases:c.cases, prevCases:p.cases, casesPct, hours:c.hours, prevHours:p.hours, hoursPct, rwPct: c.hours ? c.rw/c.hours*100 : null, prevRwPct: p.hours ? p.rw/p.hours*100 : null, avgLoe, prevAvgLoe, loePct,
       qaRate:qRate, prevQaRate:pqRate, qaTotal:qCur?qCur.total:0, qaDelta, improved, worsened, steady, newCount, expect, tone }, extra||{});
   };
   const SMALL_PROJECTS = new Set([PROJECT_LABELS.blog, PROJECT_LABELS.via_slack, PROJECT_LABELS.studio, PROJECT_LABELS.core_seo, PROJECT_LABELS.grooming, PROJECT_LABELS.audit]);
   const NO_CASE_COUNT = new Set([PROJECT_LABELS.studio, PROJECT_LABELS.core_seo]); // hours-only initiatives: cases are not a meaningful number there
-  const emptyAgg = () => ({ cases:0, hours:0, loeSum:0, people:new Set() });
+  const emptyAgg = () => ({ cases:0, hours:0, rw:0, loeSum:0, people:new Set() });
   const projectHealth = projectHighlights.map(h=>{
     const pk = keys.filter(k=>(perPerson[k].projCounts[h.project]||0)>0);
     return healthOf(h.project.replace('CodeRoad Internal - ',''), pk, curP[h.project]||emptyAgg(), prevP[h.project]||emptyAgg(), curQ[h.project]||null, prevQ[h.project]||null, { project:h.project, hasQa: !!curQ[h.project], small: SMALL_PROJECTS.has(h.project), noCases: NO_CASE_COUNT.has(h.project) });
@@ -4186,7 +4141,7 @@ function buildMonthlyMeeting(monthKey, scope){
     const act = keys.filter(k=>gset.has(k));
     const sumAgg = list => { const o = emptyAgg(); list.filter(r=>!r.isQueue && gset.has(r.ownerKey)).forEach(r=>{
       if(isCaseRow(r)){ o.cases++; if(r.loe!==null && !isNaN(r.loe)) o.loeSum += r.loe; }
-      if(r.loe!==null && !isNaN(r.loe)) o.hours += r.loe/60; o.people.add(r.ownerKey); }); return o; };
+      if(r.loe!==null && !isNaN(r.loe)){ o.hours += r.loe/60; if(categoriaDe(r)==='rework') o.rw += r.loe/60; } o.people.add(r.ownerKey); }); return o; };
     const c = sumAgg(monthList), p = sumAgg(prevList);
     if(!c.cases && !p.cases) return;
     const qa1 = qaMonth.filter(r=>gset.has(r.ownerKey)), qa0 = qaPrev.filter(r=>gset.has(r.ownerKey));
@@ -4284,10 +4239,11 @@ function renderMonthly(){
         ${toneBadge(h.tone)}
       </div>
       ${h.small ? `<div class="muted" style="font-size:11px;">Support / side initiative: shown by volume and time invested, not by capacity.</div>` : `<div>
-        <div class="muted" style="font-size:10.5px; margin-bottom:4px;">Capacity distribution</div>
+        <div class="muted" style="font-size:10.5px; margin-bottom:4px;">Capacity distribution (without reworks)</div>
         ${tot ? `<div style="display:flex; height:20px; border-radius:6px; overflow:hidden; gap:2px;">${seg}</div>
         <div class="muted" style="font-size:11px; margin-top:5px; line-height:1.6;">${legend}</div>` : '<div class="muted" style="font-size:12px;">No capacity data.</div>'}
       </div>`}
+      ${!h.small && h.rwPct!==null ? `<div style="font-size:12px;"><span class="muted">Reworks:</span> <strong>${h.rwPct.toFixed(1)}%</strong> of hours${h.prevRwPct!==null ? momDelta(h.rwPct, h.prevRwPct, true, true, true) : ''}</div>` : ''}
       ${h.small ? `<div style="display:grid; grid-template-columns:repeat(${h.noCases?3:4},minmax(0,1fr)); gap:8px; padding:8px 0; border-top:1px solid var(--border,#e5e7eb); border-bottom:1px solid var(--border,#e5e7eb);">
         ${h.noCases ? '' : stat('Cases', h.cases.toLocaleString('en-US'), momDelta(h.cases, h.prevCases))}
         ${stat('Hours', h.hours.toFixed(0)+' h', momDelta(h.hours, h.prevHours))}
@@ -4366,7 +4322,7 @@ function renderMonthly(){
 
 
       ${fold('p_proj', 'Team & group health — by project', data.projectHealth.filter(h=>!h.small).length + ' projects', `
-      <p class="muted" style="font-size:11.5px; margin-bottom:12px;">No names, no ranking: how each project is doing as a whole vs. ${esc(monthFullLabel(data.prevKey))}. Capacity counts the people who worked on the project (their total logged hours vs. expected). QA applies only to projects with reviews (e.g. Landing Pages).${data.newPeopleCount ? ` ${data.newPeopleCount} new ${data.newPeopleCount===1?'person has':'people have'} no previous month to compare against.` : ''}</p>
+      <p class="muted" style="font-size:11.5px; margin-bottom:12px;">No names, no ranking: how each project is doing as a whole vs. ${esc(monthFullLabel(data.prevKey))}. Capacity counts the people who worked on the project (their production and support hours ÷ available hours: working days − holidays − approved PTO, × ${horasDia()} h). Reworks are apart, as % of hours. QA applies only to projects with reviews (e.g. Landing Pages).${data.newPeopleCount ? ` ${data.newPeopleCount} new ${data.newPeopleCount===1?'person has':'people have'} no previous month to compare against.` : ''}</p>
       ${data.projectHealth.filter(h=>!h.small).length ? healthGrid(data.projectHealth.filter(h=>!h.small)) : '<p class="muted">Not enough data this month.</p>'}`)}
       ${data.projectHealth.some(h=>h.small) ? fold('p_small', 'Smaller & support projects', data.projectHealth.filter(h=>h.small).length + ' projects', `
       <p class="muted" style="font-size:11.5px; margin-bottom:10px;">Intermittent work done alongside the main projects. Measured by cases (where they apply), hours invested, people involved and average hours per person — not by capacity.</p>
@@ -4418,13 +4374,13 @@ async function generateMonthlyNarrative(){
     cases:h.cases, cases_prev:h.prevCases, hours:Math.round(h.hours), hours_prev:Math.round(h.prevHours),
     avg_loe_min:h.avgLoe!==null?Math.round(h.avgLoe):null, avg_loe_prev:h.prevAvgLoe!==null?Math.round(h.prevAvgLoe):null,
     qa_fail_crit_pct:h.qaRate!==null?+h.qaRate.toFixed(1):null, qa_prev_pct:h.prevQaRate!==null?+h.prevQaRate.toFixed(1):null,
-    people_improved:h.improved, people_slipped:h.worsened, people_steady:h.steady, new_people:h.newCount });
+    rework_pct_of_hours:h.rwPct!==null?+h.rwPct.toFixed(1):null, people_improved:h.improved, people_slipped:h.worsened, people_steady:h.steady, new_people:h.newCount });
   const payload = { month: monthFullLabel(monthKey), previous_month: monthFullLabel(data.prevKey),
     team: { cases:data.teamCases, cases_prev:data.prevTeamCases, hours:Math.round(data.teamHours), hours_prev:Math.round(data.prevTeamHours),
       qa_no_fault_pct:data.teamQaPassRate!==null?+data.teamQaPassRate.toFixed(1):null, qa_no_fault_prev_pct:data.prevQaPassRate!==null?+data.prevQaPassRate.toFixed(1):null,
       qa_bugs:data.teamQa.bugs, qa_opportunities:data.teamQa.oportunidades },
     projects:data.projectHealth.map(slim), groups:data.groupHealth.map(slim) };
-  const prompt = `You are helping a team lead prepare a monthly team meeting for a digital operations team. Using ONLY the data below, write a short narrative (180-260 words, plain paragraphs, no markdown headers) about the health of the team this month vs. last month. Rules: never mention or guess any person's name; no rankings and no comparisons that pit people or groups against each other; talk about projects and groups as wholes. Cover: (1) overall volume/hours/QA direction, (2) capacity — how many people are in the expected range (80-120% of expected hours), below 50%, or above 120%, using counts only, (3) which projects or groups moved notably, (4) a constructive, supportive expectation for next month (e.g. where capacity is low we expect it to rise; where it is high we expect it to even out). Tone: factual, calm, encouraging. QA only applies where qa values are present (Landing Pages); do not invent QA for other projects.\n\nDATA (JSON):\n${JSON.stringify(payload)}`;
+  const prompt = `You are helping a team lead prepare a monthly team meeting for a digital operations team. Using ONLY the data below, write a short narrative (180-260 words, plain paragraphs, no markdown headers) about the health of the team this month vs. last month. Rules: never mention or guess any person's name; no rankings and no comparisons that pit people or groups against each other; talk about projects and groups as wholes. Cover: (1) overall volume/hours/QA direction, (2) capacity — how many people are in the expected range (80-120% of their available hours; holidays and approved PTO already subtracted, rework hours not included), below 50%, or above 120%, using counts only, (3) which projects or groups moved notably, (4) a constructive, supportive expectation for next month (e.g. where capacity is low we expect it to rise; where it is high we expect it to even out). Tone: factual, calm, encouraging. QA only applies where qa values are present (Landing Pages); do not invent QA for other projects.\n\nDATA (JSON):\n${JSON.stringify(payload)}`;
   try{
     const reply = await callClaude(prompt, { feature:'monthly_narrative', model:'claude-sonnet-5', maxTokens: 700 });
     monthlyNarratives[monthKey] = reply.trim();
@@ -5184,17 +5140,12 @@ function renderSettings(){
 
   const allPeople = uniqueSorted(allRecords().filter(r=>!r.isQueue).map(r=>r.ownerKey));
   const peopleDisplay = {}; allRecords().forEach(r=>{ peopleDisplay[r.ownerKey]=r.ownerDisplay; });
-  const countryOptions = ['', ...Object.keys(HOLIDAYS_2026)].map(c=>`<option value="${esc(c)}">${esc(c||'—')}</option>`).join('');
 
   const peopleRows = allPeople.map(key=>{
     const ps = getPersonSettings(key);
-    const showCity = ps.country === 'Bolivia';
     return `<tr data-person="${esc(key)}">
       <td>${esc(peopleDisplay[key]||key)}</td>
-      <td><select class="psCountry">${countryOptions}</select></td>
-      <td>${showCity ? `<select class="psCity"><option value="La Paz">La Paz</option><option value="Cochabamba">Cochabamba</option><option value="Santa Cruz">Santa Cruz</option></select>` : '<span class="muted">—</span>'}</td>
       <td><input type="date" class="psHireDate" value="${esc(ps.hireDate||'')}" style="width:130px;"></td>
-      <td><input type="text" class="psPto" value="${esc(ps.ptoDays)}" style="width:50px;"></td>
       <td><input type="text" class="psCapacity" value="${esc(ps.capacityPct)}" style="width:50px;"></td>
     </tr>`;
   }).join('');
@@ -5240,7 +5191,7 @@ function renderSettings(){
         <button class="btn addNameBtn" data-list="former" style="font-size:12px;">Add</button>
       </div>
       <div style="margin-bottom:14px;">
-        <strong style="font-size:12.5px;">Leadership / management (pure)</strong> <span class="muted" style="font-size:11px;">— shown separately in Capacity, no standard-capacity signal</span>
+        <strong style="font-size:12.5px;">Leadership / management (pure)</strong> <span class="muted" style="font-size:11px;">— shown separately in Capacity, no utilization signal</span>
         <div style="margin:6px 0;">${tagList(LEADERSHIP,'leadership')}</div>
         <input type="text" class="addNameInput" data-list="leadership" placeholder="Full name" style="width:180px;">
         <button class="btn addNameBtn" data-list="leadership" style="font-size:12px;">Add</button>
@@ -5293,9 +5244,9 @@ function renderSettings(){
     </div>
 
     <div class="card">
-      <h3>People — country, PTO & holidays</h3>
-      <p class="muted" style="font-size:12px; margin-bottom:10px;">Used only when "Adjust for PTO/holidays" is turned on in Capacity. Bolivia needs a city (La Paz, Cochabamba, or Santa Cruz) since only one of the three regional holidays counts per person. Changes save automatically per row.</p>
-      <table><thead><tr><th>Person</th><th>Country</th><th>City</th><th>Hire date</th><th>PTO days/yr</th><th>Capacity %</th></tr></thead>
+      <h3>People — hire date and working time</h3>
+      <p class="muted" style="font-size:12px; margin-bottom:10px;">Holidays and PTO come from Bamboo and Team Coach → Rules. Here you only set the date someone joined (nothing is expected before it) and their working time: 100% = full time, 50% = half. Saved in the shared database, for everyone.</p>
+      <table><thead><tr><th>Person</th><th>Hire date</th><th>Working time %</th></tr></thead>
       <tbody>${peopleRows}</tbody></table>
     </div>
   `;
@@ -5375,31 +5326,15 @@ function wireSettingsButtons(){
 
   document.querySelectorAll('tr[data-person]').forEach(row=>{
     const key = row.dataset.person;
-    const ps = getPersonSettings(key);
-    const countrySel = row.querySelector('.psCountry');
-    countrySel.value = ps.country || '';
-    const citySel = row.querySelector('.psCity');
-    if(citySel) citySel.value = ps.city || 'La Paz';
-
-    function setField(field, value){
-      if(!PEOPLE_SETTINGS[key]) PEOPLE_SETTINGS[key] = {};
-      PEOPLE_SETTINGS[key][field] = value;
-      saveSettings();
-    }
-    countrySel.onchange = ()=>{
-      setField('country', countrySel.value || null);
-      if(countrySel.value==='Bolivia') setField('city', 'La Paz');
-      renderTabContent(); // re-render to show/hide the city dropdown
+    const guardar = async (campo, valor)=>{
+      try{ await guardarAjustePersona(key, { [campo]: valor }); showSaveNotice('Saved'); }
+      catch(e){ showSaveNotice('Could not save: ' + errText(e), true); renderTabContent(); }
     };
-    if(citySel) citySel.onchange = ()=> setField('city', citySel.value);
-    row.querySelector('.psHireDate').onchange = e=> setField('hireDate', e.target.value || null);
-    row.querySelector('.psPto').onchange = e=>{
-      const v = parseFloat(e.target.value);
-      setField('ptoDays', isNaN(v) ? null : v); // blank/invalid reverts to the auto >3yr rule
-    };
+    row.querySelector('.psHireDate').onchange = e=> guardar('hireDate', e.target.value || null);
     row.querySelector('.psCapacity').onchange = e=>{
-      const v = parseFloat(e.target.value);
-      setField('capacityPct', isNaN(v) ? 100 : v);
+      const v = parseFloat(String(e.target.value).replace(',','.'));
+      guardar('capacityPct', isNaN(v) || v < 0 || v > 100 ? 100 : v);
+      if(isNaN(v) || v < 0 || v > 100) e.target.value = 100;
     };
   });
 }
@@ -5580,7 +5515,8 @@ document.getElementById('exportSnapshotBtn').addEventListener('click', ()=>{
     }
     const snapshotHtml = '<!DOCTYPE html>\n' + fullHtml
       .replace(marker, ()=>"window.__PRELOADED__ = " + dataJson + ";")   // función: "$&" en un dato no se interpreta
-      .replace(qaMarker, ()=>"window.__PRELOADED_QA__ = " + qaJson + ";");
+      .replace(qaMarker, ()=>"window.__PRELOADED_QA__ = " + qaJson + ";")
+      .replace('window.__PRELOADED_DISPON__ = "__PRELOADED_DISPON_PLACEHOLDER__";', ()=>"window.__PRELOADED_DISPON__ = " + paraScript(DISPON) + ";");
     const blob = new Blob([snapshotHtml], {type:'text/html'});
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -5755,7 +5691,9 @@ async function startApp(user){
     }
     await syncData();
     await loadSettings();
+    await pasarAjustesLocales();
     try{ reapplySystemRules(); }catch(e){ console.error(e); }
+    await cargarDisponibilidad();
     await setupAi();
     filters.from = window.DEFAULT_FROM;
     updateHistoryButton();
@@ -5765,6 +5703,35 @@ async function startApp(user){
     showSaveNotice('Could not load the shared data: ' + errText(err) + '. Reload to try again.', true);
   }
   renderApp();
+}
+
+/* ---------- Cambio 61: hire date and working time, in the database ---------- */
+async function guardarAjustes(cambiar){   // reads what is saved now, so another tab's change is not lost
+  const { data, error } = await sb.from('app_settings').select('value').eq('key', 'owner_people_settings').maybeSingle();
+  if(error) throw error;
+  const next = cambiar({ ...((data && data.value) || {}) });
+  if(!next) return;
+  const { error: e2 } = await sb.from('app_settings').upsert({ key: 'owner_people_settings', value: next, updated_by: ME.personId, updated_at: new Date().toISOString() });
+  if(e2) throw e2;
+  PEOPLE_SETTINGS = next;
+}
+async function guardarAjustePersona(key, cambio){
+  await guardarAjustes(v => ({ ...v, [key]: { ...v[key], ...cambio } }));
+  await cargarDisponibilidad();
+}
+// Once: what the admin had typed in this browser goes to the database. Only the first browser does it; the rest are discarded.
+async function pasarAjustesLocales(){
+  if(!AJUSTES_LOCALES || !ME || ME.role !== 'owner') return;
+  try{
+    await guardarAjustes(v => {
+      if(v._pasado) return null;
+      Object.entries(AJUSTES_LOCALES).forEach(([k, x]) => { const c = {};
+        if(x.hireDate !== undefined) c.hireDate = x.hireDate; if(x.capacityPct !== undefined) c.capacityPct = x.capacityPct;
+        if(Object.keys(c).length) v[k] = { ...v[k], ...c }; });
+      return { ...v, _pasado: true };
+    });
+    AJUSTES_LOCALES = null; await saveSettings();
+  }catch(e){ console.error('Local people settings not moved', e); }
 }
 
 /* ---------- AI: key stays on the server; permissions per feature; shared QA categories ---------- */
@@ -5841,10 +5808,10 @@ async function loadTeamConfig(){
   DEFAULT_LEADERSHIP = c.leadership || []; LEADERSHIP = new Set(DEFAULT_LEADERSHIP);
   DEFAULT_DUAL_ROLE_LEADERSHIP = c.dualRoleLeadership || []; DUAL_ROLE_LEADERSHIP = new Set(DEFAULT_DUAL_ROLE_LEADERSHIP);
   DEFAULT_CAPACITY_FULLY_EXCLUDED = c.capacityFullyExcluded || []; CAPACITY_FULLY_EXCLUDED = new Set(DEFAULT_CAPACITY_FULLY_EXCLUDED);
-  // Fechas de ingreso, país y ciudad: clave solo para el admin (a los líderes la base no se la entrega)
+  // Fecha de ingreso y % de jornada: clave solo para el admin (a los líderes la base no se la entrega)
   if(ME.role === 'owner'){
     const r = await sb.from('app_settings').select('value').eq('key', 'owner_people_settings').maybeSingle();
-    DEFAULT_PEOPLE_SETTINGS = (r.data && r.data.value) || {};
+    PEOPLE_SETTINGS = (r.data && r.data.value) || {};
   }
   REVIEWER_ALIASES = c.reviewerAliases || {};
   OWNER_ALIASES = c.ownerAliases || {};
@@ -6074,6 +6041,7 @@ window.ensureDataFrom = function(date){
         const meta = (await readSyncMeta()) || {};
         await writeSyncMeta({ ...meta, loadedFrom: LOADED_FROM ? LOADED_FROM.toISOString() : null });
         showImportProgress('Saving a local copy…'); await persistAll(true);
+        await cargarDisponibilidad();
       }
     }catch(err){
       console.error('Loading older data failed', err);
@@ -6258,6 +6226,7 @@ async function refreshSyncEpochAfterOwnChange(){
     if(window.__PRELOADED_QA__ && Array.isArray(window.__PRELOADED_QA__)){
       window.__PRELOADED_QA__.forEach(a=>{ const r = arrToQaRec(a); QA_STORE[r.dedupKey] = r; });
     }
+    if(window.__PRELOADED_DISPON__ && window.__PRELOADED_DISPON__.personas) usarDisponibilidad(window.__PRELOADED_DISPON__);
     await loadSettings();
     try{ reapplySystemRules(); }catch(e){ console.error(e); }
     renderApp();
