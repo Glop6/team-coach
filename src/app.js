@@ -17,6 +17,7 @@ import { AvisosModal, InvitarAvisos, LanzarAvisos, avisosAbiertos, renovarAvisos
 import { FeedbackBtn, FeedbackModal, FeedbackView, EncuestaModal, campanaFeedback, feedbackNuevos, hayFeedback, usarPantalla, usarEncuesta } from "./feedback.js";
 import { CoverageView, InicioCoverage, MiEquipo } from "./coverage.js";
 import { ClienteView } from "./coverage_cliente.js";
+import { AreasView, PrioridadesModal } from "./areas.js";
 import { UnoAUnoBtn, generarPrep, faltaPrepHoy, prepararHoy } from "./unoauno.js";
 
 const html = htm.bind(h);
@@ -2393,6 +2394,7 @@ function Shell({ api, session, onLang }) {
   let page;
   if (route.page === "coverage") page = html`<${CoverageView} id=${route.id} />`;   // Cambio 57: igual para todos los roles
   else if (route.page === "coverage-cliente") page = html`<${ClienteView} id=${route.id} key=${route.id} />`;
+  else if (route.page === "coverage-areas") page = html`<${AreasView} />`;   // Cambio 58
   else if (isMember) {
     // Cambio 20b: la persona del equipo navega solo por lo suyo
     page = { horas: html`<${MisHoras} />`, incidencias: html`<${MisIncidencias} />`, reuniones: html`<${MisReuniones} />`,
@@ -2425,6 +2427,7 @@ function Shell({ api, session, onLang }) {
   const cerrarEn = (h) => () => go(h);
   const encima = route.page === "asignar" ? (puedeAsignar(ctx) ? html`<${AsignarModal} onClose=${cerrarEn(isMember ? "#/mi" : "#/equipo")} />` : null)
     : route.page === "asignacion" ? html`<${AbrirAsignacion} id=${route.id} key=${route.id} onClose=${cerrarEn(isMember ? "#/mi" : "#/equipo")} />`
+    : route.page === "prioridades" ? html`<${PrioridadesModal} onClose=${cerrarEn(isMember ? "#/mi" : "#/equipo")} />`
     : route.page === "nueva-idea" && !isMember ? html`<${IdeaForm} onClose=${cerrarEn("#/ideas")} />`
     : route.page === "nuevo-kudo" && !isMember ? html`<${IncidentForm} tipo="kudos" onClose=${cerrarEn("#/incidencias")} />`
     : ["nuevo-feedback", "mis-envios"].includes(route.page) && conFeedback ? html`<${FeedbackModal} key=${route.page} pantalla=${pantalla} verMios=${route.page === "mis-envios"} onClose=${cerrarEn(isMember ? "#/mi" : "#/equipo")} />` : null;
@@ -2442,7 +2445,7 @@ function Shell({ api, session, onLang }) {
     ["ideas", t("Banco de ideas"), null],
     ...(isAdmin ? [["validar", t("Por revisar"), toReview || null], ["accesos", t("Accesos"), null], ["reglas", t("Reglas"), null], ...(conFeedback ? [["feedback", "Feedback", feedbackNuevos(ctx) || null]] : [])] : [["reglas", t("Feriados"), null]]),
   ];
-  const active = route.page.startsWith("coverage") ? "coverage" : isMember ? (["horas", "incidencias", "reuniones", "pendientes", "desarrollo", "notas", "rendimiento"].includes(route.page) ? route.page : "mi") : { persona: "equipo", reunion: "reuniones", revisar: "reuniones", preparar: "equipo", "preparar-grupo": ["leads", "equipo"].includes(route.id) ? "reuniones" : "equipo", "rendimiento-grupo": "rendimiento", "rendimiento-persona": "rendimiento", "nueva-idea": "ideas", "nuevo-kudo": "incidencias", asignar: "equipo", asignacion: "equipo", "nuevo-feedback": "equipo", "mis-envios": "equipo" }[route.page] ?? route.page;
+  const active = route.page.startsWith("coverage") ? "coverage" : isMember ? (["horas", "incidencias", "reuniones", "pendientes", "desarrollo", "notas", "rendimiento"].includes(route.page) ? route.page : "mi") : { persona: "equipo", reunion: "reuniones", revisar: "reuniones", preparar: "equipo", "preparar-grupo": ["leads", "equipo"].includes(route.id) ? "reuniones" : "equipo", "rendimiento-grupo": "rendimiento", "rendimiento-persona": "rendimiento", "nueva-idea": "ideas", "nuevo-kudo": "incidencias", asignar: "equipo", asignacion: "equipo", prioridades: "equipo", "nuevo-feedback": "equipo", "mis-envios": "equipo" }[route.page] ?? route.page;
 
   return html`<${Ctx.Provider} value=${ctx}>
     <div class="shell">

@@ -1236,3 +1236,17 @@ p > .cv-fer { margin-left: 0; }
   body.cv-imprime .cvc-res { margin: 0.6em 0; } body.cv-imprime .cvc-res > div { padding: 0.4em 0.8em; } body.cv-imprime .cvc-dia { padding: 0.4em 0.7em; } body.cv-imprime .cvc-dia p { margin: 0.1em 0; }
   body.cv-imprime .cvc { border: 0; padding: 0; min-width: 0; font-size: 6.6pt; line-height: 1.3; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+/* Cambio 58: tabla de áreas y prioridades */
+.ar-tabla td { vertical-align: top; } .ar-tabla .ar-acc { white-space: nowrap; text-align: right; } .ar-tabla tr.ar-omitida { opacity: 0.45; }
+.ar-acc button.small { font-size: 0.82rem; padding: 0.25rem 0.7rem; }
+.ar-celda { display: grid; grid-template-columns: 8.5em minmax(0, 1fr); align-items: center; gap: 0.4rem 0.8rem; } .ar-celda .row { gap: 0.4rem; flex-wrap: wrap; } .ar-celda select { flex: 1 1 9em; min-width: 0; }
+.ar-prio { margin-bottom: 0.9rem; } .ar-prio:last-child { margin-bottom: 0; } .ar-prio h3 { margin: 0; }
+.ar-prio ol { list-style: none; display: flex; flex-wrap: wrap; gap: 0.3rem 1.2rem; margin: 0.5rem 0; padding: 0; }
+.ar-prio.nueva { background: color-mix(in srgb, var(--gold) 16%, var(--surface)); border: 1px solid color-mix(in srgb, var(--gold) 55%, transparent); border-radius: var(--radius-sm); padding: 0.6rem 0.8rem; }
+.ar-nuevo { background: var(--gold); color: #1d1503; border-radius: 999px; padding: 0.12rem 0.7rem; font-size: 0.82rem; font-weight: 650; }
+.cv-capdet { list-style: none; margin: 0.3rem 0; padding: 0; } .cv-capdet li { padding: 0.3rem 0.6rem; border-radius: var(--radius-sm); } .cv-capdet li.baja { background: color-mix(in srgb, var(--late) 14%, var(--surface)); } .cv-capdet li + li { margin-top: 0.2rem; }
+.cv-cap td button { flex-direction: column; } .cv-cap td small { display: block; font-size: 0.66rem; font-weight: 450; color: var(--muted); white-space: nowrap; }
+.cv-bajos li { justify-content: flex-start; align-items: baseline; flex-wrap: nowrap; } .cv-bajos .cv-capdet { flex: 1; min-width: 0; } .cv-bajos li > button { min-width: 6em; text-align: left; } .cv-bajos .cv-capdet li { border: 0; display: block; }
+.cvc-res { display: grid; }
+@media (max-width: 760px) { .cv-bajos li { flex-wrap: wrap; } .ar-celda { grid-template-columns: 1fr; } }
