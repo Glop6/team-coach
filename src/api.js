@@ -1,11 +1,64 @@
 // Capa de datos: Supabase real. (La versión demo vive en demo.js)
 import { createClient } from "@supabase/supabase-js";
 import { SUPABASE_URL, SUPABASE_KEY } from "./config.js";
+import { quitarDispositivo } from "./avisos.js";
 
 const TABLES = ["groups", "people", "group_leads", "meetings", "insights", "actions", "suggestions", "suggestion_updates", "profiles", "reviews", "ideas"];
 
+// Cambio 54: en el dispositivo no quedan datos del equipo. Al salir se borran los borradores y la copia local del
+// dashboard (en una baja, también sus ajustes).
+async function limpiarDispositivo(todo) {
+  try { for (const k of Object.keys(sessionStorage)) if (k.startsWith("tc-")) sessionStorage.removeItem(k); } catch (_) {}
+  try {
+    const abrir = indexedDB.open("coderoad_dash_db", 1);
+    abrir.onupgradeneeded = () => abrir.result.createObjectStore("kv");
+    await new Promise((ok) => { abrir.onsuccess = abrir.onerror = ok; });
+    const db = abrir.result, tx = db.transaction("kv", "readwrite"), kv = tx.objectStore("kv");
+    if (todo) kv.clear();
+    else kv.getAllKeys().onsuccess = (e) => { for (const k of e.target.result) if (!String(k).endsWith("meta:settings")) kv.delete(k); };
+    await new Promise((ok) => { tx.oncomplete = tx.onerror = ok; });
+    db.close();
+  } catch (_) {}
+}
+
+// Chrome puede tardar en responder al quitar los avisos: nunca se espera más de 3 segundos
+const conLimite = (p) => Promise.race([p, new Promise((ok) => setTimeout(ok, 3000))]);
+
 export function createApi() {
-  const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
+  let alCerrarAcceso = () => {}, cerrando = false;
+  // Cambio 54: si el admin cerró el acceso, la base rechaza todo con ACCESO_CERRADO y la app sale en el momento
+  const conAcceso = async (url, opts) => {
+    const r = await fetch(url, opts);
+    if (r.status === 403 && String(url).includes("/rest/v1/") && (await r.clone().text().catch(() => "")).includes("ACCESO_CERRADO")) cerrarAcceso();
+    return r;
+  };
+  const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true }, global: { fetch: conAcceso } });
+  // supabase-js no borra la sesión local si el servidor ya la había cerrado (baja o 30 días): se borra aquí
+  let alCambiarSesion = () => {};
+  const salirAqui = async () => {
+    const { error } = await sb.auth.signOut({ scope: "local" }).catch((e) => ({ error: e }));
+    if (!error) return;
+    try { for (const k of Object.keys(localStorage)) if (/^sb-.+-auth-token/.test(k)) localStorage.removeItem(k); } catch (_) {}
+    alCambiarSesion(null);
+  };
+  async function cerrarAcceso() {
+    if (cerrando) return;
+    cerrando = true;
+    alCerrarAcceso();
+    await salirAqui();   // primero la sesión: lo demás no puede retrasarla
+    await conLimite(Promise.all([quitarDispositivo(null), limpiarDispositivo(true)]));
+    cerrando = false;
+  }
+  // Funciones de avisos (Edge Function "avisos")
+  const fnAvisos = async (action) => {
+    const { data, error } = await sb.functions.invoke("avisos", { body: { action } });
+    if (error) {
+      let msg = error.message;
+      try { const j = await error.context.json(); if (j?.error) msg = j.error; } catch (_) {}
+      throw new Error(msg);
+    }
+    return data;
+  };
 
   const check = ({ data, error }) => {
     if (error) throw new Error(error.message);
@@ -19,14 +72,33 @@ export function createApi() {
       return data.session;
     },
     onAuth(cb) {
-      sb.auth.onAuthStateChange((_e, s) => cb(s));
+      alCambiarSesion = cb;
+      sb.auth.onAuthStateChange((e, s) => { if (e === "SIGNED_OUT" && !cerrando) limpiarDispositivo(false); cb(s); });
     },
+    onAccesoCerrado(cb) { alCerrarAcceso = cb; },
+    // Cambio 54: la base avisa por Realtime que hay algo nuevo (sin datos) o que el acceso se cerró
+    escuchar(userId, cb) {
+      let canal = null, vivo = true;
+      sb.auth.getSession().then(({ data }) => {
+        if (!vivo || !data.session) return;
+        sb.realtime.setAuth(data.session.access_token);
+        let conectado = false;
+        canal = sb.channel("senales-" + userId).on("postgres_changes", { event: "*", schema: "public", table: "senales", filter: `user_id=eq.${userId}` },
+          (p) => (p.new?.cerrar ? cerrarAcceso() : cb())).subscribe((s) => { if (s === "SUBSCRIBED") { if (conectado) cb(); conectado = true; } });   // al reconectar, se pone al día
+      });
+      return () => { vivo = false; if (canal) sb.removeChannel(canal); };
+    },
+    avisosClave: async () => (await fnAvisos("clave")).clave,
+    avisosProbar: () => fnAvisos("probar"),
+    misDispositivos: async () => check(await sb.from("push_subs").select("id,endpoint,dispositivo,created_at").order("created_at")) ?? [],
+    quitarPush: async (endpoint) => check(await sb.from("push_subs").delete().eq("endpoint", endpoint)),
     async signIn(email, password) {
       const { error } = await sb.auth.signInWithPassword({ email, password });
-      if (error) throw new Error(error.message === "Invalid login credentials" ? "Correo o contraseña incorrectos." : error.message);
+      if (error) throw new Error(error.message === "Invalid login credentials" ? "Correo o contraseña incorrectos." : /banned/i.test(error.message) ? "Tu acceso está desactivado." : error.message);
     },
     async signOut() {
-      await sb.auth.signOut();
+      await conLimite(Promise.all([quitarDispositivo(this), limpiarDispositivo(false)]));
+      await salirAqui();   // Cambio 54: solo este dispositivo; los demás siguen abiertos
     },
     async changePassword(password) {
       const { error } = await sb.auth.updateUser({ password });
@@ -83,6 +155,9 @@ export function createApi() {
           // Cambio 51: ¿ya existe la hora de inicio? Sin el SQL 34, el formulario no la pide.
           out.asig.conHora = !(await sb.from("asignaciones").select("hora_inicio").limit(1)).error;
         } }
+      // Cambio 54: quién ya tiene los avisos y los próximos 1:1 de este líder. Sin el SQL 37, quedan en null y no aparecen.
+      { const [{ data: cf, error: ce }, { data: uu, error: uue }] = await Promise.all([sb.from("app_config").select("value").eq("key", "avisos").maybeSingle(), sb.from("uno_a_uno").select("*").order("fecha")]);
+        out.avisos_config = ce ? null : cf?.value ?? null; out.uno_a_uno = uue ? null : uu ?? []; }
       // Quiénes son líderes (aunque no sean de mis grupos)
       try { const { data: lids } = await sb.rpc("lead_ids"); out.lead_ids = (lids ?? []).map((x) => (typeof x === "string" ? x : x.lead_ids ?? Object.values(x)[0])); } catch (_) { out.lead_ids = []; }
       // Reuniones que Gus compartió con un lead: solo resumen y temas

@@ -20,7 +20,8 @@
 //    create_users   (admin)  → crea en lote los logins del equipo (rol "member", deben cambiar la contraseña al entrar)
 //    reset_passwords (admin) → Cambio 31: contraseñas nuevas en lote para personas del equipo (rol "member"),
 //                              con cambio obligatorio al entrar
-//    set_access     (admin)  → desactiva o reactiva el login de alguien (por ejemplo, cuando sale de la empresa)
+//    set_access     (admin)  → desactiva o reactiva el login de alguien (por ejemplo, cuando sale de la empresa).
+//                              Cambio 54: también cierra sus sesiones y borra sus avisos (SQL 37)
 //    translate      (todos)  → traduce al inglés textos que el usuario ya ve (con caché; no cambia el original)
 //  Cambio 42: cualquier acción exige un perfil; una "Persona" sin ficha del equipo no puede usar ninguna.
 //  Las personas del equipo (rol "member") no pueden usar ninguna acción de esta función.
@@ -29,7 +30,7 @@
 //    ANTHROPIC_MODEL     (opcional, por defecto claude-sonnet-5-5)
 //    RESEND_API_KEY      (para el aviso por correo)
 //    NOTIFY_EMAIL        (opcional, por defecto clopezgustavo@gmail.com)
-//    APP_URL             (opcional, por defecto https://gustavolopez-spec.github.io/team-coach/)
+//    APP_URL             (opcional, por defecto https://glop6.github.io/team-coach/)
 // =====================================================================
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
@@ -46,7 +47,7 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const MODEL = Deno.env.get("ANTHROPIC_MODEL") ?? "claude-sonnet-5-5";
 const NOTIFY_EMAIL = Deno.env.get("NOTIFY_EMAIL") ?? "clopezgustavo@gmail.com";
-const APP_URL = Deno.env.get("APP_URL") ?? "https://gustavolopez-spec.github.io/team-coach/";
+const APP_URL = Deno.env.get("APP_URL") ?? "https://glop6.github.io/team-coach/";
 
 const KINDS = ["fortaleza", "a mejorar", "observación", "avance", "retroceso"];
 const CATEGORIES =
@@ -1324,10 +1325,12 @@ Deno.serve(async (req) => {
       const { data: pr } = await admin.from("profiles").select("role").eq("id", id).maybeSingle();
       if (!pr) return json({ error: "Usuario no encontrado." }, 404);
       if (pr.role === "admin") return json({ error: "No se puede desactivar a un admin." }, 400);
-      const { error } = await admin.auth.admin.updateUserById(id, { ban_duration: activo ? "none" : "876000h" });
-      if (error) return json({ error: error.message }, 400);
+      // Cambio 54: primero el perfil. La base (SQL 37) cierra sesiones y avisos en la misma operación, y no deja
+      // reactivar a alguien que sigue inactivo en Equipo. El bloqueo del login se confirma después.
       const { error: e2 } = await admin.from("profiles").update({ disabled: !activo }).eq("id", id);
-      if (e2) return json({ error: `Se ${activo ? "reactivó" : "bloqueó"} el login, pero no se pudo marcar el perfil: ${e2.message}` }, 500);
+      if (e2) return json({ error: e2.message }, 400);
+      const { error } = await admin.auth.admin.updateUserById(id, { ban_duration: activo ? "none" : "876000h" });
+      if (error) return json({ error: `El perfil quedó ${activo ? "activo" : "bloqueado"}, pero no se pudo ${activo ? "reactivar" : "bloquear"} el login: ${error.message}` }, 500);
       return json({ ok: true, active: activo });
     }
 

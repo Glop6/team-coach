@@ -361,6 +361,15 @@ function ConfirmarModal({ a, onClose }) {
   <//>`;
 }
 
+/** Cambio 54: abre una asignación desde su aviso. */
+export function AbrirAsignacion({ id, onClose }) {
+  const ctx = useApp();
+  const a = asigDe(ctx).lista.find((x) => x.id === id);
+  if (a && a.person_id === ctx.me?.person_id && vigente(a)) return html`<${ConfirmarModal} a=${a} onClose=${onClose} />`;
+  return html`<${Modal} title=${t("Asignación")} onClose=${onClose}><p>${t("Esta asignación ya no está vigente.")}</p>
+    <div class="row end"><button class="primary" onClick=${onClose}>${t("Cerrar")}</button></div><//>`;
+}
+
 // ---------------------------------------------------------------------
 // Piezas que se muestran
 // ---------------------------------------------------------------------

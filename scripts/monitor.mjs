@@ -21,11 +21,12 @@ const TABLAS = {
     "bamboo_goals", "bamboo_private", "bamboo_pto", "bamboo_sync_log", "bamboo_training", "group_leads", "groups",
     "holiday_choices", "holiday_moves", "ideas", "incidents", "insight_edits", "insights", "meetings", "people",
     "profiles", "reviews", "rule_changes", "rule_config", "rule_excluded", "rule_holidays", "rule_schedules",
-    "suggestion_updates", "suggestions", "translations", "user_seen"],
+    "suggestion_updates", "suggestions", "translations", "user_seen",
+    "app_config", "aviso_prefs", "push_subs", "senales", "uno_a_uno"],
   perf: ["ai_usage", "app_settings", "data_epoch", "import_undo", "people", "qa_categories", "qa_records", "records",
     "upload_batches", "uploaders"],
 };
-const FUNCIONES = ["coach", "ai-proxy", "bamboo-sync"];
+const FUNCIONES = ["coach", "ai-proxy", "bamboo-sync", "avisos"];
 
 const fallas = [], avisos = [], bien = [];
 const H = { apikey: KEY };
@@ -106,7 +107,7 @@ await revisar("Sin sesión: Edge Functions", async () => {
     if (r.status !== 401 && r.status !== 403) abiertas.push(`${f} (${r.status})`);
   }
   if (abiertas.length) throw new Error(`responden sin sesión: ${abiertas.join(", ")}`);
-  return "las 3 piden sesión";
+  return `las ${FUNCIONES.length} piden sesión`;
 });
 await revisar("Registro", async () => {
   const r = await pedir(`${URL_SB}/auth/v1/settings`, { headers: H });

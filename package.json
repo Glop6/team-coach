@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/main.js --bundle --format=esm --minify --outfile=app.js"
+    "build": "node scripts/build.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.45.4",

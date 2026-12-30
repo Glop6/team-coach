@@ -1045,3 +1045,28 @@ details.omitted ul { margin: 0.4rem 0 0; padding-left: 1.1rem; }
   .fc .tbl tr { display: grid; padding: 0.5rem 0.7rem; border-bottom: 1px solid var(--line); }
   .fc .tbl td, .fc .tbl td:first-child { display: block; width: auto; border: 0; padding: 0.1rem 0; }
 }
+
+/* ===== Cambio 54: app instalable y avisos ===== */
+.franjas { position: sticky; top: 0; z-index: 45; }
+.franja { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 0.3rem 0.8rem; padding: 0.45rem 1rem; font-size: 0.92rem;
+  background: color-mix(in srgb, var(--primary) 14%, var(--surface)); color: var(--ink); border-bottom: 1px solid var(--line); }
+.franja.sin-red { background: #a3262e; color: #fff; }
+.side .me button.link + button.link { margin-left: 0; }
+.guia { list-style: none; margin: 1rem 0 0; padding: 0; display: grid; gap: 0.7rem; }
+.guia li { display: flex; gap: 0.9rem; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.8rem 1rem; }
+.guia p { margin: 0.1rem 0 0; }
+.guia li .primary { margin-top: 0.5rem; }
+.guia-ic { flex: none; display: grid; place-items: center; width: 52px; height: 52px; border-radius: 14px; background: color-mix(in srgb, var(--primary) 13%, transparent); color: var(--primary); }
+.guia-clave { margin: 1rem 0 0; padding: 0.7rem 1rem; border-radius: var(--radius); border: 1px solid var(--gold); background: color-mix(in srgb, var(--gold) 14%, transparent); }
+.guia-ok { margin: 1rem 0 0; color: var(--ok); font-weight: 600; }
+.av-aqui { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.9rem 1rem; }
+.av-aqui h3 { margin-top: 0; }
+.av-aqui + section, .av-aqui ~ section { margin-top: 1.3rem; }
+.av-tipos label.check { align-items: flex-start; }
+.av-tipos label.check input { flex: none; margin-top: 0.25rem; }
+.av-lanzar { margin-bottom: 1.6rem; }
+.av-tipos, .av-disp { list-style: none; margin: 0.4rem 0; padding: 0; display: grid; gap: 0.55rem; }
+.av-tipos .small { display: block; }
+.av-disp li { display: flex; justify-content: space-between; gap: 1rem; }
+.av-pasos { margin: 0.4rem 0 0; padding-left: 1.3rem; }
+.av-pasos li { margin: 0.3rem 0; }
