@@ -1180,7 +1180,6 @@ p > .cv-fer { margin-left: 0; }
 .cv-lista li.yo { font-weight: 650; }
 .cv-lista button.small, .cv button.small { font-size: 0.82rem; padding: 0.25rem 0.7rem; }
 .cv-acc { display: inline-flex; gap: 0.35rem; }
-.cv-proy li { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto; }
 .cv-umbral { flex-direction: row; align-items: center; margin-right: auto; } .cv-umbral input { width: 5em; }
 .cv-meta { padding: 0.4rem 0.75rem; border-radius: var(--radius-sm); }
 .cv-meta.ok { background: var(--hb-ok-bg); color: var(--hb-ok); } .cv-meta.mal { background: var(--hb-warn-bg); color: var(--hb-warn); }
@@ -1213,7 +1212,6 @@ p > .cv-fer { margin-left: 0; }
   .cv-dia { min-height: 0; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.7rem; }
   .cv-num { width: auto; min-width: 5.2em; } .cv-fer { margin-left: 0; }
   .cv-pto { width: 100%; }
-  .cv-proy li { grid-template-columns: 1fr auto; }
 }
 /* Vista para el cliente: siempre clara, igual en pantalla y en papel */
 .page.cv-cliente { max-width: 1400px; }

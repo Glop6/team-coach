@@ -863,7 +863,9 @@ function AddToGroup({ lead, onClose }) {
 }
 
 // Cambio 17: si ya hay una preparación guardada se muestra primero; generar otra es opcional
-export const fmtCuando = (ts) => `${fmtDate(String(ts).slice(0, 10))} ${String(new Date(ts).toTimeString()).slice(0, 5)}`;
+// Cambio 60: día y hora de Bolivia. La base guarda en UTC: desde las 20:00, su fecha ya es la del día siguiente
+const enBolivia = (ts) => new Date(ts).toLocaleString("sv-SE", { timeZone: "America/La_Paz" });   // "2026-12-30 20:30:00"
+export const fmtCuando = (ts) => `${fmtDate(enBolivia(ts))} ${enBolivia(ts).slice(11, 16)}`;
 // Cambio 18: preparación sobria (resumen arriba, detalle plegado) en pantalla dividida con las notas
 function PrepContent({ person, history, onGenerated, onPrep }) {
   const ctx = useApp();
@@ -1010,7 +1012,7 @@ function PersonView({ id }) {
       <div class="head-actions">
         <button class="primary" onClick=${() => go("#/preparar/" + p.id)}>${t("Preparar reunión")}</button>
         <${UnoAUnoBtn} person=${p} />
-        ${(() => { const u = (aiHist ?? []).find((g) => g.kind === "prep"); return u ? html`<span class="small muted ai-last" title=${t("Generado con IA por {p} · {d}", { p: u.created_by_name ?? "—", d: fmtCuando(u.created_at) })}>${t("Última: {d} · {p}", { d: fmtDate(String(u.created_at).slice(0, 10)), p: firstName(u.created_by_name ?? "") })}</span>` : null; })()}
+        ${(() => { const u = (aiHist ?? []).find((g) => g.kind === "prep"); return u ? html`<span class="small muted ai-last" title=${t("Generado con IA por {p} · {d}", { p: u.created_by_name ?? "—", d: fmtCuando(u.created_at) })}>${t("Última: {d} · {p}", { d: fmtDate(enBolivia(u.created_at)), p: firstName(u.created_by_name ?? "") })}</span>` : null; })()}
         ${(isAdmin || (!isMe && !idx.isLead(p.id))) && html`<button onClick=${() => setModal("note")}>${t("Agregar nota")}</button><button onClick=${() => setModal("task")}>${t("Agregar tarea")}</button>`}
         <${AsignarBtn} person=${p} />
         ${isAdmin && html`<button onClick=${() => setModal("ideas")}>${t("Ideas con IA")}</button>`}
