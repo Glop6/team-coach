@@ -11,12 +11,12 @@ import htm from "htm";
 import { useApp, t, Tx, fmtDate, toast, getLang } from "./app.js";
 
 const html = htm.bind(h);
-const nf = (x, d = 1) => (x == null ? "—" : Number(x).toLocaleString(getLang() === "en" ? "en-US" : "es-BO", { maximumFractionDigits: d, minimumFractionDigits: 0 }));
+export const nf = (x, d = 1) => (x == null ? "—" : Number(x).toLocaleString(getLang() === "en" ? "en-US" : "es-BO", { maximumFractionDigits: d, minimumFractionDigits: 0 }));
 const MESES_ES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 const MESES_EN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const nombreMes = (ym) => { const n = (getLang() === "en" ? MESES_EN : MESES_ES)[Number(ym.slice(5, 7)) - 1] ?? ym; return n.charAt(0).toUpperCase() + n.slice(1) + " " + ym.slice(0, 4); };
 
-const METRICA = {
+export const METRICA = {
   casos_dia: { label: "Casos por día", fmt: (v) => nf(v) },
   capacidad: { label: "Capacidad", fmt: (v) => (v == null ? "—" : nf(v, 0) + " %") },
   rework_pct: { label: "% de rework", fmt: (v) => (v == null ? "—" : nf(v) + " %") },
@@ -24,7 +24,7 @@ const METRICA = {
   qa_bugs: { label: "% de bugs en QA", fmt: (v) => (v == null ? "—" : nf(v) + " %") },
   bamboo: { label: "Horas completas en Bamboo", fmt: (v) => (v == null ? "—" : nf(v, 0) + " %") },
 };
-const ESTADO = { bien: "Bien", atencion: "Atención", riesgo: "En riesgo", sin_datos: "Sin datos" };
+export const ESTADO = { bien: "Bien", atencion: "Atención", riesgo: "En riesgo", sin_datos: "Sin datos" };
 const NOTA_SRV = { "sin casos en el mes": "sin casos en el mes", "sin historial de 3 meses": "sin historial de 3 meses", "sin revisiones de QA": "sin revisiones de QA",
   "sin datos en Rendimiento": "sin datos en Rendimiento", "sin Bamboo": "sin Bamboo", "sin días para revisar": "sin días para revisar",
   "su rol no registra horas en Rendimiento": "su rol no registra horas en Rendimiento", "sin horas registradas en el mes": "sin horas registradas en el mes",
@@ -46,7 +46,8 @@ export const CHECKLIST = [
   ["mejorar", "Qué debe mejorar"],
   ["pendientes", "Los pendientes"],
 ];
-const TIPO_FUENTE = { kudo: "Kudo", incidencia: "Incidencia", nota: "Nota", tarea: "Tarea", qa: "QA", rework: "Rework" };
+// Cambio 56: también las de la reunión grupal. "tip" y "pedido_cliente" quedan listos para cuando existan.
+export const TIPO_FUENTE = { kudo: "Kudo", incidencia: "Incidencia", nota: "Nota", tarea: "Tarea", qa: "QA", rework: "Rework", foto: "Foto del grupo", retraso: "Retraso", ausencia: "Ausencia", feriado: "Feriado", tip: "Tip compartido", pedido_cliente: "Pedido del cliente" };
 
 function Fuentes({ ids, fuentes }) {
   if (!ids?.length) return null;

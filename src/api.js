@@ -161,6 +161,8 @@ export function createApi() {
       // Cambio 55: feedback (cada quien el suyo; el admin, todo) y encuesta de la primera semana. Sin el SQL 38, quedan en null y no aparecen.
       { const [{ data: fb, error: fe }, { data: en, error: ee }] = await Promise.all([sb.from("feedback").select("*").order("created_at", { ascending: false }).limit(2000), sb.from("feedback_encuesta").select("*")]);
         out.feedback = fe ? null : fb ?? []; out.feedback_encuesta = ee ? null : en ?? []; }
+      // Cambio 56: preparación de reuniones grupales. Sin el SQL 39 no aparece.
+      out.prep_grupal = !(await sb.from("preps_grupales").select("id").limit(1)).error;
       // Quiénes son líderes (aunque no sean de mis grupos)
       try { const { data: lids } = await sb.rpc("lead_ids"); out.lead_ids = (lids ?? []).map((x) => (typeof x === "string" ? x : x.lead_ids ?? Object.values(x)[0])); } catch (_) { out.lead_ids = []; }
       // Reuniones que Gus compartió con un lead: solo resumen y temas

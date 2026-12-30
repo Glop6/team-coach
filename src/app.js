@@ -10,6 +10,7 @@ import { MiEspacio, MisIncidencias, MisReuniones, MisPendientes, MisNotas } from
 import { RendimientoInicio, RendimientoGrupo, RendimientoPersona, hayRendimiento, rangoPerf } from "./rendimiento.js";
 import { AsignarBtn, AsigPanel, AsigPersona, EtiquetaAsig, campanaAsig, AsignarModal, AbrirAsignacion, puedeAsignar, asigDe } from "./asignaciones.js";
 import { PrepV2, LiderazgoPersona } from "./prep.js";
+import { PrepGrupalPage, PrepGrupoBtn, PrepGrupalLinks } from "./prep_grupal.js";
 import { NovedadesPanel, FichaBamboo, campanaNovedades } from "./novedades.js";
 import { iniciarApp, Franjas, SinConexion, InstalarModal, ponerAtajos, ponerNumero } from "./instalar.js";
 import { AvisosModal, InvitarAvisos, LanzarAvisos, avisosAbiertos, renovarAvisos } from "./avisos.js";
@@ -403,6 +404,7 @@ function TeamView() {
           <div class="band-head">
             <h2>${g.name}</h2>
             <span class="muted small">${g.team}</span>
+            <${PrepGrupoBtn} id=${g.id} />
           </div>
           <div class="band-leads">
             ${leadsShown.map((l) => html`<a class="lead-card" href=${"#/persona/" + l.id}>
@@ -855,7 +857,7 @@ function AddToGroup({ lead, onClose }) {
 }
 
 // Cambio 17: si ya hay una preparación guardada se muestra primero; generar otra es opcional
-const fmtCuando = (ts) => `${fmtDate(String(ts).slice(0, 10))} ${String(new Date(ts).toTimeString()).slice(0, 5)}`;
+export const fmtCuando = (ts) => `${fmtDate(String(ts).slice(0, 10))} ${String(new Date(ts).toTimeString()).slice(0, 5)}`;
 // Cambio 18: preparación sobria (resumen arriba, detalle plegado) en pantalla dividida con las notas
 function PrepContent({ person, history, onGenerated, onPrep }) {
   const ctx = useApp();
@@ -1097,7 +1099,7 @@ function MeetingsView() {
   const ms = [...data.meetings].sort((a, b) => b.meeting_date.localeCompare(a.meeting_date) || b.created_at.localeCompare(a.created_at));
   return html`<section class="page">
     <header class="page-head"><div><h1>${t("Reuniones")}</h1><p class="muted">${isAdmin ? t("Tus 1:1 y mensuales, con lo que salió de cada una.") : t("Tus reuniones con Gus y las que subiste tú.")}</p></div>
-      <a class="btn primary" href="#/nueva">${t("Nueva reunión")}</a></header>
+      <div class="head-actions"><${PrepGrupalLinks} /><a class="btn primary" href="#/nueva">${t("Nueva reunión")}</a></div></header>
     <${AceptacionIA} />
     ${ms.length === 0 && html`<${Empty}>${t("Aún no hay reuniones.")}<//>`}
     <ul class="meetings">
@@ -1280,11 +1282,12 @@ function NewMeeting() {
 }
 
 // Formulario de reunión (también se usa al lado de la preparación). El borrador se guarda solo mientras la ventana está abierta (Cambio 54).
-function MeetingForm({ personId, compact, onSaved }) {
+// Cambio 56: "grupal" viene de la preparación de una reunión grupal (Leads sync y Team meeting no tienen una persona)
+export function MeetingForm({ personId, compact, onSaved, grupal }) {
   const { api, reload, isAdmin, me, data, idx } = useApp();
-  const llave = "tc-borrador-" + (personId ?? "nueva");
+  const llave = "tc-borrador-" + (grupal ? "g-" + grupal.clave : personId ?? "nueva");
   const [f, setF] = useState(() => {
-    const base = { person_id: personId ?? (isAdmin ? "" : me?.person_id ?? ""), kind: "1-1", meeting_date: today(), title: "", transcript: "", shared_with_lead: true };
+    const base = { person_id: personId ?? (isAdmin ? "" : me?.person_id ?? ""), kind: grupal ? "grupal" : "1-1", meeting_date: today(), title: grupal?.titulo ?? "", transcript: "", shared_with_lead: true };
     try { const b = JSON.parse(sessionStorage.getItem(llave) || "null"); if (b && b.transcript) return { ...base, ...b, person_id: base.person_id || b.person_id }; } catch (_) {}
     return base;
   });
@@ -1297,11 +1300,11 @@ function MeetingForm({ personId, compact, onSaved }) {
     setF({ ...f, transcript: withLead ? TEMPLATE_GROUP : TEMPLATE_ONE });
   };
   const save = async (mode) => {
-    if (!f.person_id) return toast(t("Elige con quién fue la reunión."), "bad");
+    if (!f.person_id && !grupal?.sinPersona) return toast(t("Elige con quién fue la reunión."), "bad");
     if (!f.transcript.trim()) return toast(t("Pega la transcripción o tus notas."), "bad");
     setBusy(mode === "ai" ? t("La IA está leyendo la reunión… (puede tardar 1 minuto)") : t("Ordenando…"));
     try {
-      const [m] = await api.insert("meetings", [{ ...f, title: f.title || null, status: "borrador" }]);
+      const [m] = await api.insert("meetings", [{ ...f, person_id: f.person_id || null, title: f.title || null, status: "borrador" }]);
       await onSaved?.(m);
       if (mode === "ai") await api.fn("analyze", { meeting_id: m.id });
       else await organizeMeeting(api, data, idx, m);
@@ -1313,11 +1316,11 @@ function MeetingForm({ personId, compact, onSaved }) {
   return html`<div class="meeting-form">
     ${busy ? html`<${Busy} label=${busy} />` : html`<div class="stack">
       <div class="row">
-        <label class="grow">${f.kind === "1-1" ? t("Con quién") : t("Equipo de (líder)")}<${PersonSelect} value=${f.person_id} onChange=${(v) => setF({ ...f, person_id: v })} allowEmpty=${t("Elige una persona")} /></label>
-        <div class="mode-pick"><span class="lbl">${t("Modo")}</span><div class="seg" role="group" aria-label=${t("Modo")}>
+        ${!grupal?.sinPersona && html`<label class="grow">${f.kind === "1-1" ? t("Con quién") : t("Equipo de (líder)")}<${PersonSelect} value=${f.person_id} onChange=${(v) => setF({ ...f, person_id: v })} allowEmpty=${t("Elige una persona")} /></label>`}
+        ${!grupal && html`<div class="mode-pick"><span class="lbl">${t("Modo")}</span><div class="seg" role="group" aria-label=${t("Modo")}>
           <button type="button" class=${f.kind === "1-1" ? "on" : ""} aria-pressed=${f.kind === "1-1"} onClick=${() => setF({ ...f, kind: "1-1" })} title=${t("Enfocada en una persona: sus tareas, KPIs y goals")}>1:1</button>
           <button type="button" class=${f.kind !== "1-1" ? "on" : ""} aria-pressed=${f.kind !== "1-1"} onClick=${() => setF({ ...f, kind: "grupal" })} title=${t("Tareas del equipo y tareas individuales")}>${t("Grupal")}</button>
-        </div></div>
+        </div></div>`}
         <label>${t("Fecha")}<input type="date" value=${f.meeting_date} onInput=${set("meeting_date")} /></label>
       </div>
       <label>${t("Título (opcional)")}<input value=${f.title} onInput=${set("title")} placeholder=${t("Ej.: Mensual de octubre")} /></label>
@@ -2398,6 +2401,7 @@ function Shell({ api, session, onLang }) {
     case "horas": page = html`<${HorasView} />`; break;
     case "incidencias": page = html`<${IncidenciasView} />`; break;
     case "preparar": page = html`<${PrepPage} id=${route.id} key=${route.id} />`; break;
+    case "preparar-grupo": page = html`<${PrepGrupalPage} id=${route.id} key=${route.id} />`; break;   // Cambio 56
     case "reglas": page = html`<${ReglasView} />`; break;
     case "rendimiento": page = html`<${RendimientoInicio} />`; break;
     case "rendimiento-grupo": page = html`<${RendimientoGrupo} id=${route.id} key=${route.id} />`; break;
@@ -2427,7 +2431,7 @@ function Shell({ api, session, onLang }) {
     ["ideas", t("Banco de ideas"), null],
     ...(isAdmin ? [["validar", t("Por revisar"), toReview || null], ["accesos", t("Accesos"), null], ["reglas", t("Reglas"), null], ...(conFeedback ? [["feedback", "Feedback", feedbackNuevos(ctx) || null]] : [])] : [["reglas", t("Feriados"), null]]),
   ];
-  const active = isMember ? (["horas", "incidencias", "reuniones", "pendientes", "desarrollo", "notas", "rendimiento"].includes(route.page) ? route.page : "mi") : { persona: "equipo", reunion: "reuniones", revisar: "reuniones", preparar: "equipo", "rendimiento-grupo": "rendimiento", "rendimiento-persona": "rendimiento", "nueva-idea": "ideas", "nuevo-kudo": "incidencias", asignar: "equipo", asignacion: "equipo", "nuevo-feedback": "equipo", "mis-envios": "equipo" }[route.page] ?? route.page;
+  const active = isMember ? (["horas", "incidencias", "reuniones", "pendientes", "desarrollo", "notas", "rendimiento"].includes(route.page) ? route.page : "mi") : { persona: "equipo", reunion: "reuniones", revisar: "reuniones", preparar: "equipo", "preparar-grupo": ["leads", "equipo"].includes(route.id) ? "reuniones" : "equipo", "rendimiento-grupo": "rendimiento", "rendimiento-persona": "rendimiento", "nueva-idea": "ideas", "nuevo-kudo": "incidencias", asignar: "equipo", asignacion: "equipo", "nuevo-feedback": "equipo", "mis-envios": "equipo" }[route.page] ?? route.page;
 
   return html`<${Ctx.Provider} value=${ctx}>
     <div class="shell">

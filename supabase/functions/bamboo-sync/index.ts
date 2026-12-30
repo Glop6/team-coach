@@ -545,6 +545,22 @@ export function rango(hoy: string) {
   return { ini, fin, dias };
 }
 
+/** Cambio 56: ausencias y feriados de los próximos días (para la preparación de reuniones grupales; bamboo_days llega
+ *  solo hasta fin de mes). Sin el tipo ni el motivo de la ausencia. Solo días en que la persona trabaja. */
+export const DIAS_PROXIMOS = 35;
+export function proximos(equipo: Map<string, any>, reqs: any[], rules: Rules, hoy: string, ahora: number) {
+  const dias = Array.from({ length: DIAS_PROXIMOS + 1 }, (_, i) => addDays(hoy, i));
+  const libre = tiempoLibre(reqs, rules.horasDia);
+  const filas: { bamboo_id: string; day: string; ausente: number; feriado: string | null }[] = [];
+  for (const [eid, v] of evaluarEquipo(equipo, [], reqs, rules, dias, ahora)) for (const d of v.dias) {
+    if (d.descanso) continue;
+    const h = libre.get(`${eid}|${d.fecha}`)?.[0] ?? 0;
+    if (h <= 0 && !d.feriado) continue;
+    filas.push({ bamboo_id: eid, day: d.fecha, ausente: h <= 0 ? 0 : Math.min(1, r2(h / rules.horasDia)), feriado: d.feriado ? d.feriado.replace(/ \((ciudad elegida|movido del) .*$/, "") : null });
+  }
+  return filas;
+}
+
 /** Evalúa a todo el equipo en el rango. No llama a nadie: recibe lo que trajo Bamboo. */
 export function evaluarEquipo(equipo: Map<string, any>, entradas: any[], reqs: any[], rules: Rules, dias: string[], ahora: number) {
   const h = procesarHoras(entradas, rules.principales);
@@ -1040,6 +1056,16 @@ export async function sincronizar(db: any, api: Api, opts: { aiKey?: string; aiM
   const sobran = [...previos.keys()].filter((k) => !nuevos.has(k));
   for (const k of sobran) { const [b, d] = k.split("|"); await db.from("bamboo_days").delete().eq("bamboo_id", b).eq("day", d); }
 
+  // Cambio 56: próximas semanas. Si Bamboo no responde o falta el SQL 39, se deja lo que había y se avisa.
+  let proximosHasta: string | null = null;
+  try {
+    const finProx = addDays(hoy, DIAS_PROXIMOS);
+    const fut = proximos(equipo, (await api("GET", `/time_off/requests?start=${hoy}&end=${finProx}&status=approved`)) ?? [], rules, hoy, ahora);
+    const { error } = await db.from("bamboo_proximos").delete().gte("day", "2000-01-01");
+    if (error) avisos.push("Próximas ausencias: falta correr 39_prep_grupal.sql");
+    else { await porLotes(fut, 500, (l) => db.from("bamboo_proximos").upsert(l)); proximosHasta = finProx; }
+  } catch (e) { avisos.push(`No pude leer las próximas ausencias: ${(e as Error).message}`); }
+
   // Goals / training / vacaciones: se reemplazan para quien se pudo leer
   const okIds = (m: Map<string, unknown>) => ids.filter((id) => !(m.get(id) instanceof Error));
   const gIds = okIds(goals), tIds = okIds(trn), sIds = okIds(saldos);
@@ -1071,7 +1097,7 @@ export async function sincronizar(db: any, api: Api, opts: { aiKey?: string; aiM
   const sinFeriados = [...new Set([...ev.values()].map((v) => v.pais).filter((p) => p && !rules.feriados[p!]))];
   if (sinFeriados.length) avisos.push(`Países sin feriados cargados: ${sinFeriados.map((p) => titulo(p!)).join(", ")}`);
   const anios = new Set(Object.values(rules.feriados).flatMap((v) => Object.keys(v).map((f) => f.slice(0, 4))));
-  const faltan = [...new Set(dias.map((d) => d.slice(0, 4)))].filter((a) => !anios.has(a));
+  const faltan = [...new Set([...dias, ...(proximosHasta ? [proximosHasta] : [])].map((d) => d.slice(0, 4)))].filter((a) => !anios.has(a));
   if (faltan.length) avisos.push(`No hay feriados cargados para ${faltan.join(", ")}.`);
 
   // Resumen como el de Bamboo Check: semana a revisar y mes en curso (hasta ayer)
@@ -1082,7 +1108,7 @@ export async function sincronizar(db: any, api: Api, opts: { aiKey?: string; aiM
   const conAlertasMes = pendientesEn((d) => d.startsWith(mesRef));
   return {
     personas: ids.length, dias: dayRows.length, desde: ini, hasta: fin, semana: lunes, con_alertas: conAlertas, con_alertas_mes: conAlertasMes, ia: iaEstado,
-    incidencias, fotos, novedades, avisos, enlaces: reporte, segundos: Math.round((Date.now() - t0) / 100) / 10,
+    incidencias, fotos, novedades, proximos_hasta: proximosHasta, avisos, enlaces: reporte, segundos: Math.round((Date.now() - t0) / 100) / 10,
   };
 }
 
