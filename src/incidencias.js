@@ -152,7 +152,7 @@ async function reactivar(ctx, inc) {
   catch (x) { toast(x.message, "bad"); }
 }
 
-const fechaHora = (ts) => (ts ? fmtDate(String(ts).slice(0, 10)) : "—");
+const fechaHora = (ts) => (ts ? fmtDate(ts) : "—");
 
 export function IncidentRow({ inc, showPerson = true, nueva = false }) {
   const ctx = useApp();

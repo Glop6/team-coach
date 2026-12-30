@@ -399,7 +399,7 @@ function FilaAsig({ a, conPersona, conAcciones }) {
       ${conPersona && html`<strong>${nombreP(ctx, a.person_id)}</strong> · `}<span>${etiquetaTxt(a)}</span> <${EstadoPill} a=${a} />
       ${a.detalle && html`<div class="small">${a.detalle}</div>`}
       ${a.nota && html`<div class="small muted">${a.nota}</div>`}
-      <div class="small muted">${t("Asignó {p} · {d}", { p: a.created_by_name ?? "—", d: fmtDate(a.created_at.slice(0, 10)) })}</div>
+      <div class="small muted">${t("Asignó {p} · {d}", { p: a.created_by_name ?? "—", d: fmtDate(a.created_at) })}</div>
     </div>
     <div class="row">
       ${mia && vigente(a) && html`<button class=${a.estado === "pendiente" ? "primary" : "small"} onClick=${() => setConf(true)}>${a.estado === "pendiente" ? t("Entendido") : t("Cambiar horario")}</button>`}

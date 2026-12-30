@@ -185,7 +185,7 @@ export function PrepGrupalPage({ id }) {
     tema: async (categoria, estado) => {
       try { await api.insert("temas_grupo", [{ ...filtro, categoria, estado, prep_id: sel.id }]); toast(estado === "resuelto" ? t("Marcado como resuelto") : t("Marcado: se repite")); cargarTemas(); } catch (e) { toast(srv(e.message), "bad"); }
     },
-    ultima: (cat) => { const m = temas.find((x) => x.categoria.toLowerCase() === cat.toLowerCase()); return m ? html` <span class="small muted">${t("Última marca: {e} · {d} · {p}", { e: t(m.estado), d: fmtDate(m.created_at.slice(0, 10)), p: m.created_by_name ?? "—" })}</span>` : null; },
+    ultima: (cat) => { const m = temas.find((x) => x.categoria.toLowerCase() === cat.toLowerCase()); return m ? html` <span class="small muted">${t("Última marca: {e} · {d} · {p}", { e: t(m.estado), d: fmtDate(m.created_at), p: m.created_by_name ?? "—" })}</span>` : null; },
   };
   const check = async (k, ok) => {
     const checklist = { ...sel.checklist, [k]: ok }, nuevo = { ...sel, checklist };

@@ -70,7 +70,7 @@ function Tarjeta({ x, mia, lectura, nuevo, acciones, onTag }) {
     ${enlace && html`<p><a href=${enlace} target="_blank" rel="noopener noreferrer">${enlace.replace(/^https:\/\//, "").slice(0, 70)}</a></p>`}
     ${x.codigo && html`<div class="tp-codigo"><pre><code>${x.codigo}</code></pre><button class="small" onClick=${copiar}>${t("Copiar")}</button></div>`}
     ${x.estado === "devuelto" && x.nota_revision && html`<p class="warn">${x.revisado_por ?? "—"}: <${Tx} s=${x.nota_revision} /></p>`}
-    <p class="small muted">${x.autor} · ${fmtDate((x.aprobado_at ?? x.created_at).slice(0, 10))} ${x.etiquetas.map((e) => html` <button key=${e} class="link small" onClick=${() => onTag(e)}>#${e}</button>`)}</p>
+    <p class="small muted">${x.autor} · ${fmtDate(x.aprobado_at ?? x.created_at)} ${x.etiquetas.map((e) => html` <button key=${e} class="link small" onClick=${() => onTag(e)}>#${e}</button>`)}</p>
     <div class="row tp-acc">
       ${aprobado && !mia && html`<button class=${"mini" + (lectura ? " on" : "")} aria-pressed=${!!lectura} onClick=${() => acciones.marcar(x, "leido")}>${t("Lo leí")}</button>
         <button class=${"mini" + (lectura?.usado ? " on" : "")} aria-pressed=${!!lectura?.usado} onClick=${() => acciones.marcar(x, "usado")}>${t("Lo usé")}</button>`}

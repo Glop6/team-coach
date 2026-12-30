@@ -100,9 +100,14 @@ const MONTHS = {
   es: ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"],
   en: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
 };
+// Cambio 60: día y hora de Bolivia. La base guarda en UTC: desde las 20:00, su fecha ya es la del día siguiente
+const enBolivia = (ts) => new Date(ts).toLocaleString("sv-SE", { timeZone: "America/La_Paz" });   // "2026-12-30 20:30:00"
+/** El día (aaaa-mm-dd) de una fecha o de un momento con hora. Una fecha sola queda igual. */
+export const diaDe = (d) => (String(d).length > 10 ? enBolivia(d).slice(0, 10) : String(d));
+/** Acepta una fecha o un momento de la base (created_at…): no hay que cortarlo antes. */
 export const fmtDate = (d) => {
   if (!d) return "";
-  const [y, m, day] = String(d).slice(0, 10).split("-");
+  const [y, m, day] = diaDe(d).split("-");
   const mon = MONTHS[LANG][Number(m) - 1];
   const yr = y !== today().slice(0, 4) ? ` ${y}` : "";
   return LANG === "en" ? `${mon} ${Number(day)}${yr}` : `${Number(day)} ${mon}${yr}`;
@@ -504,7 +509,7 @@ function Comentarios({ a, autoFocus = false }) {
   };
   return html`<div class="com-box">
     ${lista.length > 0 && html`<ul class="com-list">${lista.map((c) => html`<li key=${c.id}>
-      <span class="small"><b>${c.author_name ?? "—"}</b> <span class="muted">· ${fmtDate(String(c.created_at).slice(0, 10))}</span>
+      <span class="small"><b>${c.author_name ?? "—"}</b> <span class="muted">· ${fmtDate(c.created_at)}</span>
         ${(isAdmin || c.author_id === session.user.id) && html`<button class="icon com-del" aria-label=${t("Borrar comentario")} title=${t("Borrar comentario")} onClick=${() => borrar(c)}>✕</button>`}</span>
       <p><${Tx} s=${c.body} /></p></li>`)}</ul>`}
     <form class="row com-form" onSubmit=${enviar}>
@@ -744,7 +749,7 @@ export function NoteItem({ i, showCat = true }) {
   return html`<div class="tl-item"><${Kind} kind=${i.kind} />${showCat && i.category && html`<span class="cat"><${TxCat} c=${i.category} /></span>`}${i.private && html`<span class="cat">${t("privada")}</span>`}<${Visibilidad} i=${i} />
     ${canEditNote(ctx, i) && html`<button class="icon note-edit" title=${t("Editar nota")} aria-label=${t("Editar nota")} onClick=${() => setEdit(true)}>✎</button>`}
     <p><${Tx} s=${i.body} /></p>
-    ${i.edited_at && html`<p class="small muted note-edited">${t("Editada por {p}, {d}", { p: i.edited_by_name ?? "—", d: fmtDate(String(i.edited_at).slice(0, 10)) })}</p>`}
+    ${i.edited_at && html`<p class="small muted note-edited">${t("Editada por {p}, {d}", { p: i.edited_by_name ?? "—", d: fmtDate(i.edited_at) })}</p>`}
     ${edit && html`<${EditNote} note=${i} onClose=${() => setEdit(false)} />`}
   </div>`;
 }
@@ -863,9 +868,7 @@ function AddToGroup({ lead, onClose }) {
 }
 
 // Cambio 17: si ya hay una preparación guardada se muestra primero; generar otra es opcional
-// Cambio 60: día y hora de Bolivia. La base guarda en UTC: desde las 20:00, su fecha ya es la del día siguiente
-const enBolivia = (ts) => new Date(ts).toLocaleString("sv-SE", { timeZone: "America/La_Paz" });   // "2026-12-30 20:30:00"
-export const fmtCuando = (ts) => `${fmtDate(enBolivia(ts))} ${enBolivia(ts).slice(11, 16)}`;
+export const fmtCuando = (ts) => `${fmtDate(ts)} ${enBolivia(ts).slice(11, 16)}`;
 // Cambio 18: preparación sobria (resumen arriba, detalle plegado) en pantalla dividida con las notas
 function PrepContent({ person, history, onGenerated, onPrep }) {
   const ctx = useApp();
@@ -987,7 +990,7 @@ function PersonView({ id }) {
 
   const byMeeting = [];
   for (const i of insights) {
-    const key = i.meeting_id ?? "n-" + i.created_at.slice(0, 10);
+    const key = i.meeting_id ?? "n-" + diaDe(i.created_at);
     let b = byMeeting.find((x) => x.key === key);
     if (!b) byMeeting.push((b = { key, meeting: idx.meeting(i.meeting_id), date: i.created_at, items: [] }));
     b.items.push(i);
@@ -1012,7 +1015,7 @@ function PersonView({ id }) {
       <div class="head-actions">
         <button class="primary" onClick=${() => go("#/preparar/" + p.id)}>${t("Preparar reunión")}</button>
         <${UnoAUnoBtn} person=${p} />
-        ${(() => { const u = (aiHist ?? []).find((g) => g.kind === "prep"); return u ? html`<span class="small muted ai-last" title=${t("Generado con IA por {p} · {d}", { p: u.created_by_name ?? "—", d: fmtCuando(u.created_at) })}>${t("Última: {d} · {p}", { d: fmtDate(enBolivia(u.created_at)), p: firstName(u.created_by_name ?? "") })}</span>` : null; })()}
+        ${(() => { const u = (aiHist ?? []).find((g) => g.kind === "prep"); return u ? html`<span class="small muted ai-last" title=${t("Generado con IA por {p} · {d}", { p: u.created_by_name ?? "—", d: fmtCuando(u.created_at) })}>${t("Última: {d} · {p}", { d: fmtDate(u.created_at), p: firstName(u.created_by_name ?? "") })}</span>` : null; })()}
         ${(isAdmin || (!isMe && !idx.isLead(p.id))) && html`<button onClick=${() => setModal("note")}>${t("Agregar nota")}</button><button onClick=${() => setModal("task")}>${t("Agregar tarea")}</button>`}
         <${AsignarBtn} person=${p} />
         ${isAdmin && html`<button onClick=${() => setModal("ideas")}>${t("Ideas con IA")}</button>`}
