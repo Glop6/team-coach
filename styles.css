@@ -1111,3 +1111,18 @@ details.omitted ul { margin: 0.4rem 0 0; padding-left: 1.1rem; }
   .side nav a.nav-new { padding-top: 0.35rem; padding-bottom: 0.35rem; margin-bottom: 0.3rem; }
   .side .me { gap: 0; }
 }
+/* Cambio 56: preparación de reuniones grupales */
+.pg-link { display: inline-block; margin-top: 0.35rem; }
+.pg-scroll { overflow-x: auto; } .pg-foto td { vertical-align: top; }
+.pg-ops { display: flex; flex-wrap: wrap; gap: 0.3rem; align-items: center; margin: 0.25rem 0 0.5rem; }
+.pg-ops .mini.on { background: var(--primary); color: var(--primary-ink); }
+.pg-rep { display: inline-flex; flex-wrap: wrap; gap: 0.3rem; align-items: center; margin-left: 0.4rem; }
+.pg-off > :not(.pg-ops) { opacity: 0.45; } .pg-off { color: var(--muted); }
+.pg-check label.check { padding: 0.2rem 0; }
+.pg-lider { margin-top: 1.4rem; padding: 0.9rem 1rem; border: 2px dashed var(--late); border-radius: var(--radius); }
+.pg-lider.cerrado { border-color: var(--line); }
+.pg-lider h3 { margin: 0; } .pg-lider h4 { margin: 0.8rem 0 0.2rem; } .pg-lider ul { margin: 0; padding-left: 1.1rem; }
+.pg-present { position: fixed; inset: 0; z-index: 100; overflow-y: auto; background: var(--bg); padding: 1.5rem max(1.5rem, calc((100vw - 1000px) / 2)); font-size: 1.08rem; }
+.pg-present h1 { margin: 0; }
+body.pg-presentando { overflow: hidden; } body.pg-presentando :is(.side, .fb-btn, .toasts, .franjas) { display: none !important; }
+@media print { .pg-lider { display: none; } }

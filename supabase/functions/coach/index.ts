@@ -11,6 +11,7 @@
 //    prep           (admin / lead) → prepara la próxima reunión con alguien
 //                   Cambio 48: 1:1 como team coach (ventana desde el último 1:1, foto del mes sin IA,
 //                   fuentes citadas y validadas, salida corta)
+//    prep_grupal    (admin / lead de ese grupo) → Cambio 56: prepara la reunión de un grupo; Leads sync y Team meeting, solo admin
 //    ideas          (admin)  → nuevas ideas / métodos para una persona
 //    idea_solutions (todos)  → soluciones para un problema/idea del banco
 //    recommend      (admin o quien subió la reunión) → recomendaciones de liderazgo
@@ -536,7 +537,7 @@ Analiza y registra. Identifica a cada persona con el roster (los apodos cuentan)
   const focoIds = modo === "1:1" ? (withP ? [withP.id] : []) : ids.filter((id) => id !== quienDirige);
   const grupoReunion = withP?.group_id ?? uploader?.group_id ?? null;
   const equipoIds = new Set([...r.people.filter((p: any) => grupoReunion && p.group_id === grupoReunion).map((p: any) => p.id), ...ids, ...(quienDirige ? [quienDirige] : [])]);
-  const transcript_warning = avisoTranscript(m.transcript, r.people.filter((p: any) => focoIds.includes(p.id)), r.people.filter((p: any) => equipoIds.has(p.id)));
+  const transcript_warning = avisoTranscript(m.transcript, r.people.filter((p: any) => focoIds.includes(p.id)), equipoIds.size ? r.people.filter((p: any) => equipoIds.has(p.id)) : r.people);   // Cambio 56: Leads sync y Team meeting no son de un grupo
 
   // El servidor también aplica los máximos, aunque el modelo no los respete
   const enRoster = (id: unknown) => (typeof id === "string" && r.people.some((p: any) => p.id === id) ? id : null);
@@ -691,7 +692,6 @@ async function todas(q: () => any): Promise<any[]> {   // pagina de a 1000 filas
 type Estado = "bien" | "atencion" | "riesgo" | "sin_datos";
 type Metrica = { clave: string; valor: number | null; propio: number | null; ref: number | null; ref_tipo: "mediana" | "meta" | null; estado: Estado; nota?: string };
 
-/** Foto del mes (sin IA). Se lee con la clave de servicio, pero solo devuelve números de la persona y una referencia agregada. */
 /** Estado contra su propio promedio (Cambio 48b): una sola regla para todos los indicadores.
  *  "Peor" = cuánto empeoró respecto a su promedio: hasta 10 % bien, 10–25 % atención, más de 25 % en riesgo.
  *  Porcentajes donde menos es mejor (bugs, rework): además tiene que subir al menos 2 puntos (atención) o 4 (riesgo). */
@@ -708,10 +708,11 @@ function estadoVs(v: number, prop: number | null, menosEsMejor: boolean): { esta
 
 const H_DIA = 8;   // horas disponibles por día hábil (Cambio 48b)
 
-async function fotoMes(admin: DB, p: any, hoy: string) {
+/** Lo que la foto necesita de todo el equipo. Se carga una vez: el 1:1 la usa para una persona y la grupal (Cambio 56), para todas. */
+async function baseFoto(admin: DB, hoy: string) {
   const pf = (admin as any).schema("perf");
   // El período termina el último día con datos cargados en Rendimiento (si la última subida es vieja, no castiga)
-  const ultimo = await pf.from("records").select("event_date").not("event_date", "is", null).order("event_date", { ascending: false }).limit(1).maybeSingle()
+  const ultimo: string | null = await pf.from("records").select("event_date").not("event_date", "is", null).order("event_date", { ascending: false }).limit(1).maybeSingle()
     .then((r: any) => (r.data?.event_date ? new Date(Date.parse(r.data.event_date) - 4 * 3600000).toISOString().slice(0, 10) : null), () => null);
   const corte = ultimo && ultimo < hoy ? ultimo : hoy;
   const mesHoy = corte.slice(0, 7);
@@ -723,10 +724,6 @@ async function fotoMes(admin: DB, p: any, hoy: string) {
   const finDe = (m: string) => (m === mes ? hastaMes : finDeMes(m));
   const finBamboo = finDeMes(mes) < hoy ? finDeMes(mes) : hoy;
 
-  const metricas: Metrica[] = [];
-  const sinDatos = (clave: string, nota: string): Metrica => ({ clave, valor: null, propio: null, ref: null, ref_tipo: null, estado: "sin_datos", nota });
-  let equipo: string | null = null, desglose: any = null;
-
   // Personas de perf y de Team Coach (para bamboo_id y para saber quién está activo)
   const [pp, tc, cfg, metas] = await Promise.all([
     todas(() => pf.from("people").select("id,tc_person_id,full_name,active").order("id")).catch(() => [] as any[]),
@@ -734,22 +731,23 @@ async function fotoMes(admin: DB, p: any, hoy: string) {
     pf.from("app_settings").select("value").eq("key", "team_config").maybeSingle().then((r: any) => r.data?.value ?? null, () => null),
     pf.from("app_settings").select("value").eq("key", "metas_rol").maybeSingle().then((r: any) => r.data?.value ?? null, () => null),
   ]);
-  const yo = pp.find((x: any) => x.tc_person_id === p.id);
   const bambooDe = new Map(tc.map((x: any) => [x.id, x.bamboo_id]));
   const activo = new Map(tc.map((x: any) => [x.id, x.status === "activo"]));
+  const perfDe = new Map<string, string>(pp.filter((x: any) => x.tc_person_id).map((x: any) => [x.tc_person_id, x.id]));
 
   // Horas disponibles = días hábiles × 8, menos feriados y vacaciones de Bamboo (medio día = 4 h).
   // Bamboo ya descuenta feriado/PTO en "expected"; la fracción libre se toma contra su día normal.
-  const dias = await todas(() => (admin as any).from("bamboo_days").select("bamboo_id,day,hours,expected,state,holiday,pto,rest").gte("day", desde).lte("day", finBamboo > hastaMes ? finBamboo : hastaMes).order("bamboo_id").order("day")).catch(() => [] as any[]);
+  const dias = await todas(() => (admin as any).from("bamboo_days").select("bamboo_id,day,hours,expected,state,holiday,pto,rest").gte("day", desde).lte("day", hoy).order("bamboo_id").order("day")).catch(() => [] as any[]);
+  const bambooIds = new Set(dias.map((d: any) => d.bamboo_id));
   const diaDe = new Map<string, any>(dias.map((d: any) => [d.bamboo_id + "|" + d.day, d]));
   const normal = new Map<string, number>();
   for (const d of dias) if (!d.holiday && !d.pto && !d.rest && Number(d.expected) > 0) normal.set(d.bamboo_id, Math.max(normal.get(d.bamboo_id) ?? 0, Number(d.expected)));
   const dispCache = new Map<string, number>();
-  const disponibles = (tcPid: string, m: string) => {
-    const bid = bambooDe.get(tcPid) ?? null, key = bid + "|" + m;
+  const disponibles = (tcPid: string, ini: string, fin: string) => {
+    const bid = bambooDe.get(tcPid) ?? null, key = bid + "|" + ini + "|" + fin;
     if (dispCache.has(key)) return dispCache.get(key)!;
     let h = 0;
-    for (let d = m + "-01"; d <= finDe(m) && d.startsWith(m); d = sumarDias(d, 1)) {
+    for (let d = ini; d <= fin; d = sumarDias(d, 1)) {
       const w = new Date(d + "T12:00:00Z").getUTCDay(); if (w === 0 || w === 6) continue;
       const x = bid ? diaDe.get(bid + "|" + d) : null;
       if (x?.rest) continue;
@@ -759,13 +757,26 @@ async function fotoMes(admin: DB, p: any, hoy: string) {
     dispCache.set(key, h);
     return h;
   };
+  let resumen: Promise<[any[], any[]]> | null = null;   // se pide solo si hace falta, y una sola vez
+  const resumenes = () => (resumen ??= Promise.all([
+    todas(() => pf.rpc("resumen_casos", { p_desde: desde }).order("person_id").order("mes").order("proyecto")),
+    todas(() => pf.rpc("resumen_qa", { p_desde: desde }).order("person_id").order("mes")),
+  ]));
+  return { ultimo, corte, mes, parcial, hastaMes, previos, finDe, finBamboo, pp, cfg, metas, activo, perfDe, dias, bambooIds, disponibles, resumenes };
+}
+
+/** Foto del mes (sin IA). Se lee con la clave de servicio, pero solo devuelve números de la persona y una referencia agregada. */
+async function fotoMes(admin: DB, p: any, hoy: string, base?: Awaited<ReturnType<typeof baseFoto>>) {
+  const { ultimo, mes, parcial, hastaMes, previos, finDe, finBamboo, pp, cfg, metas, activo, dias, disponibles: dispRango, resumenes } = base ?? await baseFoto(admin, hoy);
+  const disponibles = (tcPid: string, m: string) => dispRango(tcPid, m + "-01", finDe(m));
+  const metricas: Metrica[] = [];
+  const sinDatos = (clave: string, nota: string): Metrica => ({ clave, valor: null, propio: null, ref: null, ref_tipo: null, estado: "sin_datos", nota });
+  let equipo: string | null = null, desglose: any = null;
+  const yo = pp.find((x: any) => x.tc_person_id === p.id);
 
   if (yo) {
     equipo = equipoDe(cfg, yo.full_name);
-    const [cs, qa] = await Promise.all([
-      todas(() => pf.rpc("resumen_casos", { p_desde: desde }).order("person_id").order("mes").order("proyecto")),
-      todas(() => pf.rpc("resumen_qa", { p_desde: desde }).order("person_id").order("mes")),
-    ]);
+    const [cs, qa] = await resumenes();
     // Rendimiento: producción incluye otros proyectos; soporte = SS Support; rework = Reworks, SS RW y Re-check (regla de 27_perf_horas.sql)
     const porPM = new Map<string, { casos: number; prod: number; sop: number; rw: number }>();
     for (const r of cs) {
@@ -829,13 +840,12 @@ async function fotoMes(admin: DB, p: any, hoy: string) {
   return { mes, parcial, hasta: hastaMes, datos_hasta: ultimo, equipo, metricas, desglose, bamboo };
 }
 
-/** Errores de QA (bugs) de la persona con su categoría. Misma regla que perf.clase_qa: Failed/Critical sin NA. */
-async function bugsQa(admin: DB, tcPid: string, desde: string) {
-  const pf = (admin as any).schema("perf");
-  const { data: yo } = await pf.from("people").select("id").eq("tc_person_id", tcPid).maybeSingle();
-  if (!yo) return [];
-  const rows = await todas(() => pf.from("qa_records").select("dedup_key,qa_status,is_na,date_completed").eq("person_id", yo.id)
-    .gte("date_completed", desde).in("qa_status", ["Failed", "Critical"]).order("date_completed")).catch(() => [] as any[]);
+/** Errores de QA (bugs) con su categoría, de una o varias personas. Misma regla que perf.clase_qa: Failed/Critical sin NA. */
+async function bugsQaDe(admin: DB, quienes: { id: string; perf: string }[], desde: string) {
+  if (!quienes.length) return [];
+  const pf = (admin as any).schema("perf"), tcDe = new Map(quienes.map((x) => [x.perf, x.id]));
+  const rows = await todas(() => pf.from("qa_records").select("person_id,dedup_key,qa_status,is_na,date_completed").in("person_id", quienes.map((x) => x.perf))
+    .gte("date_completed", desde).in("qa_status", ["Failed", "Critical"]).order("date_completed").order("id"));
   const bugs = rows.filter((r: any) => !r.is_na);
   const keys = [...new Set(bugs.map((r: any) => r.dedup_key).filter(Boolean))];
   const cat = new Map<string, string>();
@@ -843,7 +853,11 @@ async function bugsQa(admin: DB, tcPid: string, desde: string) {
     const { data } = await pf.from("qa_categories").select("dedup_key,category").in("dedup_key", keys.slice(i, i + 200));
     (data ?? []).forEach((x: any) => cat.set(x.dedup_key, x.category));
   }
-  return bugs.map((r: any) => ({ dia: new Date(Date.parse(r.date_completed) - 4 * 3600000).toISOString().slice(0, 10), categoria: cat.get(r.dedup_key) ?? null, critico: r.qa_status === "Critical" }));
+  return bugs.map((r: any) => ({ person_id: tcDe.get(r.person_id)!, dia: new Date(Date.parse(r.date_completed) - 4 * 3600000).toISOString().slice(0, 10), categoria: cat.get(r.dedup_key) ?? null, critico: r.qa_status === "Critical" }));
+}
+async function bugsQa(admin: DB, tcPid: string, desde: string) {
+  const { data: yo } = await (admin as any).schema("perf").from("people").select("id").eq("tc_person_id", tcPid).maybeSingle();
+  return yo ? await bugsQaDe(admin, [{ id: tcPid, perf: yo.id }], desde) : [];
 }
 
 const fCorta = (d: string) => d?.slice(0, 10);
@@ -1007,6 +1021,315 @@ REGLAS:
   const citadas = Object.fromEntries([...usadas].map((f) => [f, fuentes[f]]));
   return { prep: { ...base, bien, mejorar, recurrentes, preguntas, fuentes: citadas,
     sin_datos: { bien: !bien.length, mejorar: !mejorar.length, recurrentes: !recurrentes.length } } };
+}
+
+// =====================================================================
+// Cambio 56: preparación de reuniones grupales ("grupo", "leads" = Leads sync, "equipo" = Team meeting).
+//  · Foto, tareas, ausencias y "Solo para el líder": del código, sin IA. La IA solo redacta lo que salió bien,
+//    lo que mejorar como grupo y la agenda, con fuentes validadas (como el 1:1).
+//  · Foto: 2 semanas hasta el último día con datos cargados, contra las 2 anteriores. Mismos límites que el 1:1 (estadoVs).
+//  · Todo lo que va en "result" se puede mostrar frente al grupo. Nada individual sensible:
+//      - un número sale solo si lo forman MIN_GRUPO personas o más; si no, va a "Solo para el líder";
+//      - un patrón es del grupo con 3 casos o más de 2 personas o más; si no, va a "Solo para el líder";
+//      - la IA no recibe nombres (salvo en los kudos) ni el texto de las incidencias.
+//  · "Solo para el líder" se guarda en otra tabla (prep_grupal_lider) y no viaja en la respuesta.
+// =====================================================================
+const MIN_GRUPO = 3, MIN_CASOS_PATRON = 3, MIN_PERSONAS_PATRON = 2;
+type TipoGrupal = "grupo" | "leads" | "equipo";
+type Fila = { person_id: string | null; clase: "riesgo" | "patron" | "kudo" | "tarea" | "bamboo" | "numeros"; datos: Record<string, unknown>; solo_admin?: boolean };
+type MetricaG = { clave: string; valor: number | null; antes: number | null; estado: Estado; nota?: string };
+
+/** Números de un grupo de personas en dos ventanas. "numeros" trae solo lo que no se puede mostrar en pantalla. */
+function fotoGrupo(personas: any[], ahora: Map<string, any>, antes: Map<string, any>, base: any, v: Record<"desde" | "hasta" | "antes_desde" | "antes_hasta", string>) {
+  const con = personas.map((p) => {
+    const pid = base.perfDe.get(p.id);
+    const lado = (m: Map<string, any>, d: string, h: string) => {
+      const x = pid ? m.get(pid) : null;
+      const prod = Number(x?.loe_produccion ?? 0) / 60, sop = Number(x?.loe_soporte ?? 0) / 60, rw = Number(x?.loe_rework ?? 0) / 60;
+      return { casos: Number(x?.casos ?? 0), prod, sop, rw, horas: prod + sop + rw, cerradas: Number(x?.qa_cerradas ?? 0), bugs: Number(x?.qa_errores ?? 0), disp: base.disponibles(p.id, d, h) };
+    };
+    return { a: lado(ahora, v.desde, v.hasta), b: lado(antes, v.antes_desde, v.antes_hasta) };
+  });
+  type L = (typeof con)[number]["a"];
+  const suma = (xs: L[], k: keyof L) => xs.reduce((n, x) => n + x[k], 0);
+  // Cada indicador: quién aporta (en cualquiera de las dos ventanas), cómo se calcula y si menos es mejor
+  const defs: [string, (x: L) => boolean, (xs: L[]) => number | null, boolean, string][] = [
+    ["casos_dia", (x) => x.casos > 0, (xs) => (suma(xs, "disp") >= 3 * H_DIA && suma(xs, "casos") > 0 ? suma(xs, "casos") / (suma(xs, "disp") / H_DIA) : null), false, "sin casos en el período"],
+    ["capacidad", (x) => x.horas > 0, (xs) => (suma(xs, "disp") >= 3 * H_DIA && suma(xs, "horas") > 0 ? (100 * (suma(xs, "prod") + suma(xs, "sop"))) / suma(xs, "disp") : null), false, "sin horas registradas en el período"],
+    ["qa_bugs", (x) => x.cerradas > 0, (xs) => (suma(xs, "cerradas") >= 5 ? (100 * suma(xs, "bugs")) / suma(xs, "cerradas") : null), true, "menos de 5 revisiones de QA"],
+    ["rework_pct", (x) => x.horas > 0, (xs) => (suma(xs, "horas") >= H_DIA ? (100 * suma(xs, "rw")) / suma(xs, "horas") : null), true, "menos de 8 h registradas"],
+  ];
+  const metricas: MetricaG[] = [], numeros: MetricaG[] = [];
+  for (const [clave, aporta, calc, menos, vacio] of defs) {
+    const quienes = con.filter((x) => aporta(x.a) || aporta(x.b));
+    const valor = calc(quienes.map((x) => x.a)), ant = calc(quienes.map((x) => x.b));
+    if (valor == null) { metricas.push({ clave, valor: null, antes: null, estado: "sin_datos", nota: vacio }); continue; }
+    const e = ant == null ? { estado: "sin_datos" as Estado } : estadoVs(valor, ant, menos);
+    const m: MetricaG = { clave, valor: r1(valor), antes: r1(ant), estado: e.estado, ...(e.estado === "sin_datos" ? { nota: "sin datos de las 2 semanas anteriores" } : {}) };
+    // Las dos ventanas necesitan MIN_GRUPO personas: con menos, el número delata a cada una
+    const n = Math.min(quienes.filter((x) => aporta(x.a)).length, ant == null ? Infinity : quienes.filter((x) => aporta(x.b)).length);
+    if (n >= MIN_GRUPO) metricas.push(m);
+    else { numeros.push(m); metricas.push({ clave, valor: null, antes: null, estado: "sin_datos", nota: "muy pocas personas para mostrarlo" }); }
+  }
+  return { metricas, numeros };
+}
+
+async function prepGrupal(db: DB, admin: DB, tipo: TipoGrupal, groupId: string | null, who: Who, lang?: string) {
+  if (!["grupo", "leads", "equipo"].includes(tipo) || (tipo === "grupo") !== !!groupId) throw new Error("Tipo de reunión grupal desconocido.");
+  const { data: puede, error: ePuede } = await db.rpc("puede_prep_grupal", { p_tipo: tipo, p_group: groupId });
+  if (ePuede) throw new Error("Falta correr 39_prep_grupal.sql en Supabase.");
+  if (!puede) throw new Error("No tienes acceso a esta preparación.");
+  const hoy = hoyBo();
+  const leer = async (q: any): Promise<any[]> => { const { data, error } = await q; if (error) throw new Error(error.message); return data ?? []; };
+
+  // 1) Personas. Se leen con la clave de servicio: el permiso ya se revisó y lo individual no sale de "Solo para el líder"
+  const [grupos, gente, lids] = await Promise.all([
+    leer(admin.from("groups").select("id,name").order("name")),
+    leer(admin.from("people").select("id,full_name,nickname,group_id,is_lead,status,bamboo_id").eq("status", "activo")),
+    leer(admin.from("group_leads").select("group_id,person_id")),
+  ]);
+  const personas = gente.filter((p) => (tipo === "grupo" ? p.group_id === groupId || lids.some((l) => l.group_id === groupId && l.person_id === p.id) : !!p.group_id));
+  const ids = personas.map((p) => p.id), porId = new Map(gente.map((p) => [p.id, p]));
+  const esLider = (id: string | null) => !!id && (lids.some((l) => l.person_id === id) || !!porId.get(id)?.is_lead);
+  const grupo = grupos.find((g) => g.id === groupId) ?? null;
+  const lider: Fila[] = [];
+
+  // 2) Última reunión de este tipo: la vinculada a una preparación o, para un grupo, la grupal con uno de sus líderes
+  const previas = await leer((groupId ? admin.from("preps_grupales").select("meeting_id").eq("tipo", tipo).eq("group_id", groupId) : admin.from("preps_grupales").select("meeting_id").eq("tipo", tipo)).not("meeting_id", "is", null));
+  const vinculadas = previas.map((x) => x.meeting_id);
+  const lideresG = lids.filter((l) => l.group_id === groupId).map((l) => l.person_id);
+  const candidatas = [
+    ...(vinculadas.length ? await leer(admin.from("meetings").select("id,meeting_date").in("id", vinculadas.slice(-100)).lt("meeting_date", hoy)) : []),
+    ...(lideresG.length ? await leer(admin.from("meetings").select("id,meeting_date,person_id").eq("kind", "grupal").in("person_id", lideresG).lt("meeting_date", hoy).order("meeting_date", { ascending: false }).limit(10)) : [])
+      // Alguien que lidera más de un grupo: la reunión puede ser del otro; solo cuenta si está vinculada a este
+      .filter((m) => lids.filter((l) => l.person_id === m.person_id).length === 1),
+  ].sort((a, b) => b.meeting_date.localeCompare(a.meeting_date));
+  const ultima = candidatas[0] ?? null;
+  const tope = sumarDias(hoy, -60), porDefecto = sumarDias(hoy, tipo === "equipo" ? -30 : -14);
+  const desde: string = ultima ? (ultima.meeting_date > tope ? ultima.meeting_date : tope) : porDefecto;
+  const antesDe = sumarDias(desde, -180);
+
+  // 3) Datos
+  const base = await baseFoto(admin, hoy);
+  const v = { hasta: base.corte, desde: sumarDias(base.corte, -13), antes_hasta: sumarDias(base.corte, -14), antes_desde: sumarDias(base.corte, -27) };
+  const desdeQa = desde < v.desde ? desde : v.desde;   // si la última carga es vieja, el período de QA la sigue
+  const pf = (admin as any).schema("perf");
+  const [rA, rB, inc, acts, prefs, prox, asig, sync, marcas, temas, bugs] = await Promise.all([
+    leer(pf.rpc("resumen_rango", { p_desde: v.desde, p_hasta: v.hasta })),
+    leer(pf.rpc("resumen_rango", { p_desde: v.antes_desde, p_hasta: v.antes_hasta })),
+    todas(() => admin.from("incidents").select("id,person_id,kind,category,severity,occurred_on,note").eq("voided", false).in("person_id", ids).gte("occurred_on", antesDe).order("occurred_on").order("id")),
+    ultima ? leer(admin.from("actions").select("id,person_id,owner_id,body,status,due_date,done_at,scope,private").eq("meeting_id", ultima.id).neq("status", "cancelado").order("created_at")) : Promise.resolve([]),
+    leer(admin.from("perfil_liderazgo").select("person_id,estilos").in("person_id", ids)),
+    todas(() => admin.from("bamboo_proximos").select("*").gte("day", hoy).lte("day", sumarDias(hoy, 14)).order("day").order("bamboo_id")),
+    leer(admin.from("asignaciones").select("person_id,desde,hasta").eq("proyecto", "Coverage").neq("estado", "cancelada").in("person_id", ids).lte("desde", sumarDias(hoy, 14)).gte("hasta", hoy).order("desde")),
+    leer(admin.from("bamboo_sync_log").select("stats").eq("ok", true).order("finished_at", { ascending: false }).limit(1)),
+    leer(admin.from("prep_grupal_marcas").select("seccion,texto,util").eq("created_by", who.userId).order("created_at", { ascending: false }).limit(60)),
+    leer((groupId ? admin.from("temas_grupo").select("categoria,estado,created_at").eq("tipo", tipo).eq("group_id", groupId) : admin.from("temas_grupo").select("categoria,estado,created_at").eq("tipo", tipo)).order("created_at", { ascending: false }).limit(100)),
+    bugsQaDe(admin, ids.map((id) => ({ id, perf: base.perfDe.get(id) })).filter((x) => x.perf) as { id: string; perf: string }[], antesDe < desdeQa ? antesDe : desdeQa),
+  ]);
+  const mapa = (xs: any[]) => new Map(xs.map((x) => [x.person_id, x]));
+  const ahora = mapa(rA), antes = mapa(rB);
+  const nombre = (id: string | null) => (id ? porId.get(id)?.full_name ?? null : null);
+
+  // 4) Foto. Leads sync: una fila por grupo contra sí mismo (sin total: restando se sabría lo de un grupo chico)
+  const foto: any = { ...v, datos_hasta: base.ultimo, metricas: [], grupos: [], bamboo: null };
+  if (tipo === "leads") {
+    for (const g of grupos) {
+      const suyos = personas.filter((p) => p.group_id === g.id);
+      if (!suyos.length) continue;
+      const f = fotoGrupo(suyos, ahora, antes, base, v);
+      foto.grupos.push({ id: g.id, name: g.name, n: suyos.length, metricas: f.metricas });
+      if (f.numeros.length) lider.push({ person_id: null, clase: "numeros", solo_admin: true, datos: { grupo: g.name, metricas: f.numeros } });
+    }
+  } else {
+    const f = fotoGrupo(personas, ahora, antes, base, v);
+    foto.metricas = f.metricas;
+    // Con otro líder o co-líder entre los pocos, el número hablaría de él: solo para el admin
+    const unico = lideresG.length === 1 ? lideresG[0] : null;
+    if (f.numeros.length) lider.push({ person_id: null, clase: "numeros", solo_admin: personas.some((p) => esLider(p.id) && p.id !== unico), datos: { grupo: grupo?.name ?? null, metricas: f.numeros } });
+  }
+  // Bamboo: solo cumplimiento del registro, sin estado
+  const conBamboo = personas.filter((p) => p.bamboo_id && base.bambooIds.has(p.bamboo_id));
+  let faltanTotal = 0;
+  for (const p of conBamboo) {
+    const faltan = base.dias.filter((d: any) => d.bamboo_id === p.bamboo_id && d.day >= sumarDias(hoy, -13) && d.day <= hoy && ["falta", "parcial"].includes(d.state)).map((d: any) => d.day);
+    faltanTotal += faltan.length;
+    if (faltan.length) lider.push({ person_id: p.id, clase: "bamboo", datos: { nombre: p.full_name, faltan } });
+  }
+  if (conBamboo.length >= MIN_GRUPO) foto.bamboo = { faltan: faltanTotal };
+
+  // 5) Tareas de la última reunión. En pantalla: las del equipo y los compromisos propios. Lo que el líder se llevó
+  //    SOBRE alguien, y lo privado, no.
+  const tareas = { reunion: ultima?.meeting_date ?? null, cerradas: [] as any[], abiertas: [] as any[], vencidas: [] as any[] };
+  for (const a of acts) {
+    //    (Excepción: la tarea de alguien de otro grupo se guarda "sobre" el líder y "a cargo de" esa persona, Cambio 45.)
+    const deOtroGrupo = esLider(a.person_id) && a.owner_id && !esLider(a.owner_id);
+    const sobreOtro = a.person_id && a.person_id !== a.owner_id && a.scope !== "equipo" && !deOtroGrupo;
+    if (a.private || sobreOtro) {
+      if (a.status !== "hecho") lider.push({ person_id: a.person_id, clase: "tarea", solo_admin: a.private || !a.person_id, datos: { nombre: nombre(a.person_id), body: a.body, due_date: a.due_date } });
+      continue;
+    }
+    const x = { id: a.id, body: a.body, quien: a.scope === "equipo" ? null : nombre(a.owner_id) ?? "Gus", due_date: a.due_date, done_at: a.done_at?.slice(0, 10) ?? null };
+    (a.status === "hecho" ? tareas.cerradas : a.due_date && a.due_date < hoy ? tareas.vencidas : tareas.abiertas).push({ ...x, equipo: a.scope === "equipo" });
+  }
+
+  // 6) Próximas 2 semanas: ausencias (sin el motivo), feriados y coverage. "Lead de la semana" se suma aquí cuando exista.
+  const finProx = sumarDias(hoy, 14), deBamboo = new Map(personas.filter((p) => p.bamboo_id).map((p) => [p.bamboo_id, p]));
+  const enGrupo = prox.filter((x) => deBamboo.has(x.bamboo_id));
+  const sabido: string | null = sync[0]?.stats?.proximos_hasta ?? null;
+  const proximas: any = { desde: hoy, hasta: finProx, sabido: !!sabido && sabido >= sumarDias(hoy, 7), ausencias: [], feriados: [], coverage: asig.map((x) => ({ nombre: nombre(x.person_id), desde: x.desde < hoy ? hoy : x.desde, hasta: x.hasta > finProx ? finProx : x.hasta })) };
+  const tramos = new Map<string, any>();
+  for (const x of enGrupo.filter((x) => Number(x.ausente) > 0)) {
+    const medio = Number(x.ausente) < 1, prev = tramos.get(x.bamboo_id + "|" + medio);
+    // Días seguidos (sin contar el fin de semana) se muestran como un solo tramo
+    const hueco = prev ? Math.round((Date.parse(x.day) - Date.parse(prev.hasta)) / DIA_MS) : 99;
+    if (prev && (hueco === 1 || (hueco <= 3 && new Date(x.day + "T12:00:00Z").getUTCDay() === 1))) { prev.hasta = x.day; continue; }
+    const n = { nombre: deBamboo.get(x.bamboo_id)!.full_name, desde: x.day, hasta: x.day, medio };
+    tramos.set(x.bamboo_id + "|" + medio, n); proximas.ausencias.push(n);
+  }
+  const fer = new Map<string, any>();
+  for (const x of enGrupo.filter((x) => x.feriado)) { const k = x.day + "|" + x.feriado, f = fer.get(k) ?? { day: x.day, name: x.feriado, quienes: [] }; f.quienes.push(deBamboo.get(x.bamboo_id)!.full_name); fer.set(k, f); }
+  proximas.feriados = [...fer.values()].map((f) => ({ day: f.day, name: f.name, todos: f.quienes.length === deBamboo.size, quienes: f.quienes.length === deBamboo.size ? [] : f.quienes }));
+
+  // 7) Fuentes para la IA
+  type Fuente = { tipo: string; fecha: string; txt: string; categoria?: string; repite?: boolean };
+  const fuentes: Record<string, Fuente> = {}, lineas: string[] = [];
+  const add = (id: string, f: Fuente, linea = f.txt) => { fuentes[id] = f; lineas.push(`${id} [${f.fecha}] ${linea}`); };
+
+  // 7a) Reconocimiento. Para sumar "Tips compartidos" o "Pedidos del cliente atendidos": agregar sus filas a "reconocer"
+  //     con tipo "tip" o "pedido_cliente" (la pantalla ya sabe mostrarlos). Todo lo demás sigue igual.
+  const enPrivado = new Set(prefs.filter((x) => (x.estilos ?? []).includes("Reconocimiento en privado") && !(x.estilos ?? []).includes("Reconocimiento en público")).map((x) => x.person_id));
+  const reconocer: { tipo: "kudo" | "tip" | "pedido_cliente"; person_id: string; fecha: string; txt: string }[] =
+    inc.filter((x) => x.kind === "kudos" && x.occurred_on >= desde).map((x) => ({ tipo: "kudo", person_id: x.person_id, fecha: x.occurred_on, txt: `${x.category}${x.note ? ": " + x.note : ""}` }));
+  for (const x of reconocer.filter((x) => enPrivado.has(x.person_id))) lider.push({ person_id: x.person_id, clase: "kudo", datos: { nombre: nombre(x.person_id), fecha: x.fecha, texto: x.txt } });
+  reconocer.filter((x) => !enPrivado.has(x.person_id)).slice(-20).forEach((x, i) => add("K" + (i + 1), { tipo: x.tipo, fecha: x.fecha, txt: `${nombre(x.person_id)} · ${x.txt}` }));
+  tareas.cerradas.filter((a) => a.equipo).slice(0, 5).forEach((a, i) => add("T" + (i + 1), { tipo: "tarea", fecha: a.done_at ?? hoy, txt: `Team task closed: ${a.body}` }));
+  const NOMBRE_M: Record<string, string> = { casos_dia: "Cases per person per day", capacidad: "Capacity (%)", qa_bugs: "QA bugs (%)", rework_pct: "Rework (% of hours)" };
+  let nM = 0, nH = 0;
+  for (const m of foto.metricas as MetricaG[]) {
+    if (m.valor == null || m.antes == null) continue;
+    const menos = m.clave === "qa_bugs" || m.clave === "rework_pct";
+    const mejora = menos ? m.antes - m.valor >= 2 : m.antes > 0 && (m.valor - m.antes) / m.antes >= 0.1;
+    const txt = `${NOMBRE_M[m.clave]}: ${m.antes} → ${m.valor}`;
+    if (mejora) add("M" + ++nM, { tipo: "foto", fecha: v.hasta, txt }, `The group improved. ${txt}`);
+    else if (menos && (m.estado === "atencion" || m.estado === "riesgo")) add("H" + ++nH, { tipo: m.clave === "qa_bugs" ? "qa" : "rework", fecha: v.hasta, txt }, `The group got worse. ${txt}`);
+  }
+
+  // 7b) Patrones: misma categoría en el período. Con historial de los 6 meses anteriores, "se repite".
+  const patrones = (pref: string, tipoF: string, etiqueta: string, xs: { person_id: string; cat: string; fecha: string }[], ini: string, minimo: number) => {
+    let n = 0;
+    for (const cat of [...new Set(xs.filter((x) => x.fecha >= ini).map((x) => x.cat))]) {
+      const deCat = xs.filter((x) => x.cat === cat), en = deCat.filter((x) => x.fecha >= ini), prev = deCat.filter((x) => x.fecha < ini);
+      const quienes = [...new Set(en.map((x) => x.person_id))], ult = en.map((x) => x.fecha).sort().at(-1)!;
+      if (en.length >= MIN_CASOS_PATRON && quienes.length >= MIN_PERSONAS_PATRON && personas.length >= MIN_GRUPO) {
+        const marca = temas.find((m) => m.categoria.toLowerCase() === cat.toLowerCase());
+        const marcaDia = marca ? new Date(Date.parse(marca.created_at) - 4 * 3600000).toISOString().slice(0, 10) : "";
+        if (marca?.estado === "resuelto" && ult <= marcaDia) continue;   // ya resuelto y sin casos nuevos
+        add(pref + ++n, { tipo: tipoF, fecha: ult, txt: `${etiqueta} "${cat}": ${en.length} cases${prev.length ? `; ${prev.length} before, in the previous 6 months` : ""}`, categoria: cat, repite: prev.length > 0 },
+          `${etiqueta} "${cat}": ${en.length} cases in the period${prev.length ? ` and ${prev.length} before (it repeats)` : ""}${marca ? ` · the leader marked it "${marca.estado === "resuelto" ? "resolved" : "still repeating"}" on ${marcaDia}${marca.estado === "resuelto" ? " and it came back" : ""}` : ""}`);
+      } else for (const q of quienes) {
+        const suyos = en.filter((x) => x.person_id === q);
+        if (suyos.length >= minimo) lider.push({ person_id: q, clase: "patron", datos: { nombre: nombre(q), tipo: tipoF, categoria: cat, n: suyos.length } });
+      }
+    }
+  };
+  patrones("Q", "qa", "QA error", bugs.filter((x) => x.categoria).map((x) => ({ person_id: x.person_id, cat: x.categoria!, fecha: x.dia })), desdeQa, 2);
+  // Retrasos y otras incidencias: solo la categoría y la cantidad. Las automáticas de Bamboo no cuentan (solo cumplimiento).
+  const incR = inc.filter((x) => x.kind !== "kudos" && !/^Bamboo/.test(x.category) && x.category !== "Otro");
+  const RETRASO = ["SLA", "Puntualidad"];
+  const CAT_EN: Record<string, string> = { SLA: "SLA", Puntualidad: "Punctuality", Cliente: "Client", Calidad: "Quality", Comunicación: "Communication", Proceso: "Process" };
+  patrones("D", "retraso", "Delays", incR.filter((x) => RETRASO.includes(x.category)).map((x) => ({ person_id: x.person_id, cat: CAT_EN[x.category] ?? x.category, fecha: x.occurred_on })), desde, 2);
+  patrones("I", "incidencia", "Incidents", incR.filter((x) => !RETRASO.includes(x.category)).map((x) => ({ person_id: x.person_id, cat: CAT_EN[x.category] ?? x.category, fecha: x.occurred_on })), desde, 2);
+  if (tareas.vencidas.length) add("V1", { tipo: "tarea", fecha: tareas.vencidas.map((a) => a.due_date).sort()[0], txt: `${tareas.vencidas.length} overdue task(s) from the last meeting` });
+  const conDatos = lineas.length > 0 || tareas.abiertas.length > 0;
+  tareas.abiertas.slice(0, 6).forEach((a, i) => add("O" + (i + 1), { tipo: "tarea", fecha: a.due_date ?? tareas.reunion!, txt: `Open task: ${a.body}` }));
+  if (proximas.ausencias.length) add("A1", { tipo: "ausencia", fecha: proximas.ausencias[0].desde, txt: `${new Set(proximas.ausencias.map((x: any) => x.nombre)).size} person(s) out in the next 2 weeks` });
+  proximas.feriados.slice(0, 3).forEach((f: any, i: number) => add("F" + (i + 1), { tipo: "feriado", fecha: f.day, txt: `Holiday: ${f.name}` }));
+
+  // 8) Solo para el líder: quién está en riesgo contra su propio promedio (misma foto y límites que el 1:1)
+  const hace30 = sumarDias(hoy, -30);
+  for (const p of personas) {
+    const f = await fotoMes(admin, p, hoy, base).catch(() => null);
+    const malas = (f?.metricas ?? []).filter((m) => m.estado === "riesgo"), at = (f?.metricas ?? []).filter((m) => m.estado === "atencion");
+    const suyas = incR.filter((x) => x.person_id === p.id && x.occurred_on >= hace30), criticas = suyas.filter((x) => x.severity === "critica").length;
+    if (!malas.length && at.length < 2 && !criticas && suyas.length < 3) continue;
+    lider.push({ person_id: p.id, clase: "riesgo", datos: { nombre: p.full_name, grupo: grupos.find((g) => g.id === p.group_id)?.name ?? null, mes: f?.mes ?? null,
+      metricas: [...malas, ...at].map((m) => ({ clave: m.clave, valor: m.valor, propio: m.propio, estado: m.estado })),
+      incidencias: criticas || suyas.length >= 3 ? { n: suyas.length, criticas } : null } });
+  }
+
+  const result: any = { v: 1, tipo, grupo: grupo?.name ?? null, personas: personas.length, generado: hoy, ventana: { desde, hasta: hoy, ultima: ultima?.meeting_date ?? null },
+    foto, tareas, proximas, bien: [], mejorar: [], agenda: [], fuentes: {} };
+  if (!conDatos) return { result: { ...result, sin_ia: true }, lider };   // sin datos no se llama a la IA
+
+  // 9) IA
+  const item = (extra: Record<string, unknown>, req: string[]) => ({ type: "object", properties: { ...extra, fuentes: { type: "array", items: str, description: "Ids de las fuentes que lo respaldan (p. ej. K1, Q1)" } }, required: [...req, "fuentes"] });
+  const tool = {
+    name: "preparar_grupal", description: "Preparación corta de una reunión de grupo, solo con los datos dados.",
+    input_schema: { type: "object", properties: {
+      bien: { type: "array", maxItems: 4, description: "Logros para reconocer en público. SOLO de K, T o M.", items: item({ texto: { type: "string", description: "Máximo 20 palabras, concreto. En los kudos, con el nombre de la persona." } }, ["texto"]) },
+      mejorar: { type: "array", maxItems: 3, description: "Patrones del grupo a mejorar. SOLO de Q, D, I, H o V. Sin nombres.", items: item({ texto: { type: "string", description: "Máximo 20 palabras: qué se repite" }, accion: { type: "string", description: "Máximo 15 palabras: qué acordar como grupo" } }, ["texto", "accion"]) },
+      agenda: { type: "array", maxItems: 3, description: "2 o 3 temas para conversar o decidir en la reunión. Sin nombres.", items: item({ tema: { type: "string", description: "Máximo 14 palabras, empieza con un verbo" } }, ["tema"]) },
+    }, required: ["bien", "mejorar", "agenda"] },
+  };
+  const ejemplos = (util: boolean) => marcas.filter((m) => m.util === util).slice(0, 8).map((m) => `- [${m.seccion}] "${m.texto}"`).join("\n") || "—";
+  const QUE: Record<TipoGrupal, string> = { grupo: "la reunión de un grupo (30 minutos, cada 2 semanas), que lidera su líder", leads: "el Leads sync (cada 2 semanas), con los líderes de todos los grupos", equipo: "el Team meeting mensual, con todo el equipo" };
+  const user = `${langRule(lang)}
+Preparo ${QUE[tipo]}. Hoy es ${hoy}. Período: desde ${desde}. Lo que escribas se muestra en pantalla frente a todos.
+
+DATOS (usa SOLO estos; cita sus ids en "fuentes"):
+${lineas.join("\n")}
+
+PUNTOS QUE ESTE LÍDER MARCÓ COMO ÚTILES EN PREPARACIONES ANTERIORES (propón de este tipo):
+${ejemplos(true)}
+PUNTOS QUE DESCARTÓ (no propongas parecidos):
+${ejemplos(false)}
+
+REGLAS:
+- No inventes: cada punto sale de una fuente con id. Si no hay fuentes para una sección, devuélvela vacía.
+- En "bien" y "mejorar", cada fuente se usa una sola vez. Primero los kudos.
+- "mejorar" y "agenda" hablan del grupo ("we"), nunca de una persona: sin nombres ni pistas de quién fue. Es una oportunidad, no un castigo.
+- La categoría de un error es un dato: no supongas su causa.
+- Corto y accionable: se lee en 2 minutos.`;
+  const out = await claudeConTope(admin, who, "coach_group_prep", COACH_STYLE, user, tool, 1500, MODEL, { sinPensar: true });
+
+  // 10) Validación: fuentes válidas, sin repetir, sin nombres donde no van
+  const usadas = new Set<string>(), citadas = new Set<string>();
+  const permitido = { bien: /^[KTM]\d+$/, mejorar: /^[QDIHV]\d+$/, agenda: /^[A-Z]\d+$/ } as const;
+  const nombres = personas.flatMap(clavesDe);
+  const nombra = (x: string) => { const n = normTx(x); return nombres.some((w) => n.includes(` ${w} `)); };
+  const txt = (x: unknown, n: number) => String(x ?? "").trim().slice(0, n);
+  const limpiar = (xs: any, sec: keyof typeof permitido, max: number) => (Array.isArray(xs) ? xs : []).map((x: any) => {
+    const fs = [...new Set((Array.isArray(x?.fuentes) ? x.fuentes : []).map(String))].filter((f: any) => permitido[sec].test(f) && fuentes[f] && (sec === "agenda" || !usadas.has(f))) as string[];
+    const texto = txt(sec === "agenda" ? x?.tema : x?.texto, 300), accion = sec === "mejorar" ? txt(x?.accion, 200) : "";
+    if (!fs.length || !texto || (sec !== "bien" && nombra(texto + " " + accion))) return null;
+    if (sec !== "agenda") fs.forEach((f) => usadas.add(f));
+    return { clave: (sec + ":" + fs.join("+")).slice(0, 40), texto, ...(accion ? { accion } : {}), fuentes: fs };
+  }).filter(Boolean).slice(0, max) as any[];
+  result.bien = limpiar(out.bien, "bien", 4);
+  result.mejorar = limpiar(out.mejorar, "mejorar", 3);
+  // Lo que se repite sale siempre (si la IA no lo puso, lo agrega el código), como los reworks en alza del 1:1
+  for (const [f, x] of Object.entries(fuentes)) if (x.repite && !usadas.has(f) && result.mejorar.length < 3) {
+    result.mejorar.push({ clave: "mejorar:" + f, texto: `"${x.categoria}" keeps coming up in the group.`, accion: "Agree on one step to prevent it.", fuentes: [f] }); usadas.add(f);
+  }
+  result.mejorar = result.mejorar.map((x: any) => { const f = x.fuentes.map((id: string) => fuentes[id]).find((y: Fuente) => y.repite); return f ? { ...x, repite: f.categoria } : x; });
+  result.agenda = limpiar(out.agenda, "agenda", 3).map((x: any, i: number) => ({ ...x, clave: "agenda:" + (i + 1) }));
+  for (const x of [...result.bien, ...result.mejorar, ...result.agenda]) x.fuentes.forEach((f: string) => citadas.add(f));
+  result.fuentes = Object.fromEntries([...citadas].map((f) => [f, { tipo: fuentes[f].tipo, fecha: fuentes[f].fecha, txt: fuentes[f].txt }]));
+  return { result, lider };
+}
+
+/** Guarda la preparación y, aparte, lo que es solo para el líder. La respuesta lleva solo lo compartible. */
+async function guardarGrupal(admin: DB, who: Who, tipo: TipoGrupal, groupId: string | null, r: { result: any; lider: Fila[] }) {
+  const { data: yo } = who.myPid ? await admin.from("people").select("full_name").eq("id", who.myPid).maybeSingle() : { data: null as any };
+  const { data: prep, error } = await admin.from("preps_grupales")
+    .insert({ tipo, group_id: groupId, result: r.result, created_by: who.userId, created_by_name: who.isAdmin ? "Gus" : yo?.full_name ?? "—" }).select("*").single();
+  if (error) throw new Error(error.message);
+  if (r.lider.length) {
+    const { error: e2 } = await admin.from("prep_grupal_lider").insert(r.lider.map((x) => ({ solo_admin: false, ...x, prep_id: (prep as any).id })));
+    if (e2) { await admin.from("preps_grupales").delete().eq("id", (prep as any).id); throw new Error(e2.message); }
+  }
+  return { prep };
 }
 
 // ---------------------------------------------------------------------
@@ -1304,6 +1627,10 @@ Deno.serve(async (req) => {
     if (action === "prep") {
       const r = await prep(db, admin, body.person_id, who, body.lang);
       return json({ ...r, generation: await guardarIA(admin, who, body.person_id, "prep", r.prep, body.lang) });
+    }
+    if (action === "prep_grupal") {   // Cambio 56
+      const tipo = body.tipo as TipoGrupal, gid = body.group_id ? String(body.group_id) : null;
+      return json(await guardarGrupal(admin, who, tipo, gid, await prepGrupal(db, admin, tipo, gid, who, body.lang)));
     }
     if (action === "analyze") return json(await analyze(db, admin, body.meeting_id, who));
     if (action === "idea_solutions") return json(await ideaSolutions(db, admin, body.idea_id, who, body.lang));
