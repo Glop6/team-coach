@@ -82,11 +82,12 @@ const TIPOS = () => [
   ["kudos", t("Kudos"), t("En el resumen de la mañana")],
   ["asig_confirmada", t("Asignación confirmada"), t("En el resumen de la mañana"), "lider"],
   ["tarea_semana", t("Tareas que vencen esta semana"), t("En el resumen de la mañana")],
+  ["feedback", t("Feedback nuevo"), t("Al instante, sin sonido"), "admin"],
   ["resumen", t("Resumen de la mañana (8:30)"), t("Si no hay nada, no se envía")],
 ];
 
 export function AvisosModal({ onClose, onInstalar }) {
-  const { api, isMember, session } = useApp();
+  const { api, data, isAdmin, isMember, session } = useApp();
   const [estado, setEstado] = useState(null);
   const [prefs, setPrefs] = useState(null);
   const [subs, setSubs] = useState([]);
@@ -125,7 +126,7 @@ export function AvisosModal({ onClose, onInstalar }) {
         ${prueba === "no" && html`<p class="mt-s"><strong>${t("Tu sistema los está bloqueando.")}</strong> ${t("Para activarlos:")}</p><${Pasos} lista=${pasosSistema()} />`}`}
     </section>
     ${prefs && html`<section><h3>${t("Qué avisos quiero")}</h3>
-      <ul class="av-tipos">${TIPOS().filter((x) => x[3] !== "lider" || !isMember).map(([k, l, d]) => html`<li key=${k}><label class="check"><input type="checkbox" checked=${prefs[k] !== false} onChange=${() => cambiar(k)} /><span>${l}<span class="small muted">${d}</span></span></label></li>`)}</ul>
+      <ul class="av-tipos">${TIPOS().filter((x) => (x[3] !== "lider" || !isMember) && (x[3] !== "admin" || (isAdmin && data.feedback))).map(([k, l, d]) => html`<li key=${k}><label class="check"><input type="checkbox" checked=${prefs[k] !== false} onChange=${() => cambiar(k)} /><span>${l}<span class="small muted">${d}</span></span></label></li>`)}</ul>
       <p class="small muted">${t("Máximo 3 por hora. Sin avisos de 19:00 a 8:00 ni fines de semana (hora de Bolivia).")}</p></section>`}
     ${subs.length > 0 && html`<section><h3>${t("Mis dispositivos")}</h3>
       <ul class="av-disp">${subs.map((s) => html`<li key=${s.id}><span>${s.dispositivo || t("Dispositivo")}</span><button class="link small" onClick=${con(async () => { await api.remove("push_subs", s.id); await cargar(); })}>${t("Quitar")}</button></li>`)}</ul>

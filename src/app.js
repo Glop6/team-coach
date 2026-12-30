@@ -13,6 +13,7 @@ import { PrepV2, LiderazgoPersona } from "./prep.js";
 import { NovedadesPanel, FichaBamboo, campanaNovedades } from "./novedades.js";
 import { iniciarApp, Franjas, SinConexion, InstalarModal, ponerAtajos, ponerNumero } from "./instalar.js";
 import { AvisosModal, InvitarAvisos, LanzarAvisos, avisosAbiertos, renovarAvisos } from "./avisos.js";
+import { FeedbackBtn, FeedbackModal, FeedbackView, EncuestaModal, campanaFeedback, feedbackNuevos, hayFeedback, usarPantalla, usarEncuesta } from "./feedback.js";
 import { UnoAUnoBtn, generarPrep, faltaPrepHoy, prepararHoy } from "./unoauno.js";
 
 const html = htm.bind(h);
@@ -2178,7 +2179,7 @@ const tsDia = (d) => new Date(d + "T00:00:00").getTime();
 export function campana(ctx) {
   const { data, isAdmin, me, session, bamboo, idx } = ctx;
   const yo = session.user.id;
-  const grupos = [...campanaAsig(ctx), ...campanaNovedades(ctx)];   // Cambios 47 y 52
+  const grupos = [...campanaAsig(ctx), ...campanaNovedades(ctx), ...campanaFeedback(ctx)];   // Cambios 47, 52 y 55
   // 1) Kudos e incidencias nuevas (los kudos primero: lo positivo también se ve)
   const todasNuevas = nuevas(ctx);
   const kud = todasNuevas.filter(esKudos);
@@ -2294,7 +2295,7 @@ function Shell({ api, session, onLang }) {
     document.addEventListener("visibilitychange", volver); addEventListener("online", volver);
     return () => { clearTimeout(timer); dejar(); document.removeEventListener("visibilitychange", volver); removeEventListener("online", volver); };
   }, []);
-  const [modal, setModal] = useState(null);   // Cambio 54: "instalar" | "avisos"
+  const [modal, setModal] = useState(null);   // Cambio 54: "instalar" | "avisos" · Cambio 55: "feedback"
   // Cambio 13: Bamboo se carga aparte (si falla, el resto de la app sigue igual)
   const [bamboo, setBamboo] = useState(null);
   const meRole = data?.profiles.find((p) => p.id === session.user.id)?.role;
@@ -2350,6 +2351,9 @@ function Shell({ api, session, onLang }) {
     if (!me.disabled) prepararHoy({ api, data, idx, isMember: me.role === "member" });
   }, [data, me]);
   useEffect(() => { if (abiertos) renovarAvisos(api); }, [abiertos]);
+  // Cambio 55: feedback y encuesta de la primera semana
+  const pantalla = usarPantalla(route, me?.role === "member");
+  const encuesta = usarEncuesta({ api, data, me, reload });
 
   if (err) return !navigator.onLine || /fetch|network|load failed/i.test(err) ? html`<${SinConexion} onReintentar=${reload} />`
     : html`<main class="center"><p class="error">${t("No pude cargar los datos: {e}", { e: srv(err) })}</p><button onClick=${() => api.signOut()}>${t("Salir")}</button></main>`;
@@ -2371,6 +2375,7 @@ function Shell({ api, session, onLang }) {
   setTxApi(api);
   const ctx = { api, data, reload, idx, me: profile, isAdmin, isMember, session, reviewsPending, bamboo, reloadBamboo, perf, seen: seenRows, markSeen, alCompletar: setHecha, fotoDe };
   const conRendimiento = hayRendimiento(ctx);
+  const conFeedback = hayFeedback(ctx);
   const incNuevas = data.incidents_error ? 0 : nuevas(ctx).length;
   const setLang = async (l) => { onLang(l); try { await api.rpc("set_lang", { l }); } catch (_) {} };
 
@@ -2397,6 +2402,7 @@ function Shell({ api, session, onLang }) {
     case "rendimiento": page = html`<${RendimientoInicio} />`; break;
     case "rendimiento-grupo": page = html`<${RendimientoGrupo} id=${route.id} key=${route.id} />`; break;
     case "rendimiento-persona": page = html`<${RendimientoPersona} id=${route.id} key=${route.id} />`; break;
+    case "feedback": page = isAdmin ? html`<${FeedbackView} />` : null; break;
     case "nueva-idea": page = html`<${IdeasView} />`; break;
     case "nuevo-kudo": page = html`<${IncidenciasView} />`; break;
     default: page = html`<${TeamView} />`;
@@ -2406,7 +2412,8 @@ function Shell({ api, session, onLang }) {
   const encima = route.page === "asignar" ? (puedeAsignar(ctx) ? html`<${AsignarModal} onClose=${cerrarEn(isMember ? "#/mi" : "#/equipo")} />` : null)
     : route.page === "asignacion" ? html`<${AbrirAsignacion} id=${route.id} key=${route.id} onClose=${cerrarEn(isMember ? "#/mi" : "#/equipo")} />`
     : route.page === "nueva-idea" && !isMember ? html`<${IdeaForm} onClose=${cerrarEn("#/ideas")} />`
-    : route.page === "nuevo-kudo" && !isMember ? html`<${IncidentForm} tipo="kudos" onClose=${cerrarEn("#/incidencias")} />` : null;
+    : route.page === "nuevo-kudo" && !isMember ? html`<${IncidentForm} tipo="kudos" onClose=${cerrarEn("#/incidencias")} />`
+    : ["nuevo-feedback", "mis-envios"].includes(route.page) && conFeedback ? html`<${FeedbackModal} key=${route.page} pantalla=${pantalla} verMios=${route.page === "mis-envios"} onClose=${cerrarEn(isMember ? "#/mi" : "#/equipo")} />` : null;
   if (route.page === "asignar" && !puedeAsignar(ctx)) page = null;
   const nav = isMember ? [["mi", t("Mi espacio"), null], ["horas", t("Mis horas"), null], ["incidencias", t("Incidencias y kudos"), incNuevas || null],
     ["reuniones", t("Mis reuniones"), null], ["pendientes", t("Mis pendientes"), lateCount || null], ["desarrollo", t("Mi desarrollo"), null], ["notas", t("Notas de mi líder"), null],
@@ -2418,9 +2425,9 @@ function Shell({ api, session, onLang }) {
     ["reuniones", t("Reuniones"), null],
     ["pendientes", t("Pendientes"), lateCount || null],
     ["ideas", t("Banco de ideas"), null],
-    ...(isAdmin ? [["validar", t("Por revisar"), toReview || null], ["accesos", t("Accesos"), null], ["reglas", t("Reglas"), null]] : [["reglas", t("Feriados"), null]]),
+    ...(isAdmin ? [["validar", t("Por revisar"), toReview || null], ["accesos", t("Accesos"), null], ["reglas", t("Reglas"), null], ...(conFeedback ? [["feedback", "Feedback", feedbackNuevos(ctx) || null]] : [])] : [["reglas", t("Feriados"), null]]),
   ];
-  const active = isMember ? (["horas", "incidencias", "reuniones", "pendientes", "desarrollo", "notas", "rendimiento"].includes(route.page) ? route.page : "mi") : { persona: "equipo", reunion: "reuniones", revisar: "reuniones", preparar: "equipo", "rendimiento-grupo": "rendimiento", "rendimiento-persona": "rendimiento", "nueva-idea": "ideas", "nuevo-kudo": "incidencias", asignar: "equipo", asignacion: "equipo" }[route.page] ?? route.page;
+  const active = isMember ? (["horas", "incidencias", "reuniones", "pendientes", "desarrollo", "notas", "rendimiento"].includes(route.page) ? route.page : "mi") : { persona: "equipo", reunion: "reuniones", revisar: "reuniones", preparar: "equipo", "rendimiento-grupo": "rendimiento", "rendimiento-persona": "rendimiento", "nueva-idea": "ideas", "nuevo-kudo": "incidencias", asignar: "equipo", asignacion: "equipo", "nuevo-feedback": "equipo", "mis-envios": "equipo" }[route.page] ?? route.page;
 
   return html`<${Ctx.Provider} value=${ctx}>
     <div class="shell">
@@ -2439,16 +2446,20 @@ function Shell({ api, session, onLang }) {
           <${ThemeSwitch} />
           ${abiertos && html`<button class="link small" onClick=${() => setModal("avisos")}>${t("Mis avisos")}</button>
           <button class="link small" onClick=${() => setModal("instalar")}>${t("Instalar Team Coach")}</button>`}
+          ${conFeedback && html`<button class="link small" onClick=${() => { setMenu(false); setModal("feedback"); }}>${t("Enviar feedback")}</button>`}
           <button class="link small" onClick=${() => setPwModal(true)}>${t("Cambiar contraseña")}</button>
           <button class="link small" onClick=${() => api.signOut()}>${t("Salir")}</button>
         </div>
       </aside>
       <main class="main"><${InvitarAvisos} onAvisos=${() => setModal("avisos")} onInstalar=${() => setModal("instalar")} />${page ?? html`<section class="page"><${Empty}>${t("No tienes acceso a esta sección.")}<//></section>`}</main>
+      ${conFeedback && html`<${FeedbackBtn} onClick=${() => setModal("feedback")} />`}
     </div>
     ${pwModal && html`<${ChangePassword} onClose=${() => setPwModal(false)} />`}
     ${encima}
     ${modal === "instalar" && html`<${InstalarModal} onClose=${() => setModal(null)} />`}
     ${modal === "avisos" && html`<${AvisosModal} onClose=${() => setModal(null)} onInstalar=${() => setModal("instalar")} />`}
+    ${modal === "feedback" && html`<${FeedbackModal} pantalla=${pantalla} onClose=${() => setModal(null)} />`}
+    ${encuesta.toca && !modal && !encima && !pwModal && !hecha && !profile.must_change_password && html`<${EncuestaModal} onClose=${encuesta.cerrar} />`}
     ${hecha && html`<${AlCompletar} a=${hecha} onClose=${() => setHecha(null)} />`}
     ${profile.must_change_password && isMember && !api.demo && html`<${ChangePassword} forced=${true} onClose=${() => {}} />`}
     <datalist id="cats">${CATS.map((c) => html`<option value=${c} />`)}</datalist>

@@ -144,6 +144,7 @@ const EXACTAS = {
   "El navegador está tardando en activar los avisos. Espera un minuto y vuelve a intentarlo.": "Your browser is taking a while to turn on notifications. Wait a minute and try again.",
   "Este navegador no es compatible con los avisos.": "This browser doesn't support notifications.",
   "No se pudo enviar el aviso de prueba. Apaga y vuelve a activar los avisos.": "Couldn't send the test notification. Turn notifications off and on again.",
+  "Llegaste al máximo de 20 envíos por día. Intenta mañana.": "You've reached the limit of 20 submissions per day. Try again tomorrow.",
   "Faltan los secretos VAPID en Supabase (Edge Functions → Secrets).": "The VAPID secrets are missing in Supabase (Edge Functions → Secrets).",
 };
 

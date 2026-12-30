@@ -53,7 +53,8 @@ Este repo es público: aquí no van nombres, correos ni datos del equipo. Esos d
    | `26_perf_deshacer_seguro.sql` (antes de publicar el dashboard) | 37 · subidas sin duplicados y "Deshacer" sin borrar el historial | pendiente |
    | `35_personas_bamboo.sql` (después del 34 y antes de publicar `bamboo-sync`) | 52 · personas nuevas y bajas desde Bamboo | pendiente |
    | `36_carga_feriados.sql` | 53 · carga masiva de feriados desde el archivo oficial | pendiente |
-   | `37_app_instalable.sql` (después del 36 y antes de publicar `avisos` y `coach`) | 54 · app instalable, avisos y bajas inmediatas | pendiente |
+   | `37_app_instalable.sql` (después del 36 y antes de publicar `avisos` y `coach`) | 54 · app instalable, avisos y bajas inmediatas | 2026-12-29 |
+   | `38_feedback.sql` (después del 37 y antes de publicar la app) | 55 · "Enviar feedback" y encuesta de la primera semana | pendiente |
 
 3. **Exponer el esquema `perf`** en la API (Settings → API → Exposed schemas).
 4. **Cargar los datos del dashboard** en `perf`: `supabase/carga/LEEME.md`. Los ajustes con nombres del equipo (`app_settings.team_config`) están en un SQL privado.
@@ -67,6 +68,13 @@ Un SQL nuevo lleva el siguiente número libre y empieza con un encabezado que di
 - La sesión se mantiene abierta y se cierra tras 30 días sin uso (tarea diaria `limpieza-diaria` en la base).
 - Una persona inactiva (a mano o por Bamboo) pierde el acceso en el momento: sesiones cerradas, dispositivos borrados y entrada bloqueada hasta que un admin reactive su acceso en *Accesos*.
 - Los avisos salen de una cola en la base (`privado.avisos`) y solo llevan un título corto y un enlace. En *Accesos → App y avisos* se eligen las cuentas de prueba y se lanza a todos.
+
+## Feedback (Cambio 55)
+
+- Cada persona ve solo sus envíos; el admin ve todos en *Feedback* y edita solo el estado y la respuesta. Los líderes no ven los de su equipo.
+- De la pantalla se guarda solo el nombre, nunca el id de la persona o la reunión. Los textos no pasan por la traducción con IA.
+- La encuesta sale 7 días después de que la persona abre por primera vez la app instalada, una sola vez. Al admin no le sale.
+- La versión (por ejemplo `55-a1b2c3`) la pone `npm run build`: el número de cambio más alto en `src/` y la huella de lo compilado.
 
 ## Respaldos y exportaciones
 
