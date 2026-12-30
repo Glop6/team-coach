@@ -10,13 +10,15 @@ Este repo es público: aquí no van nombres, correos ni datos del equipo. Esos d
 | Carpeta / archivo | Qué contiene |
 |---|---|
 | `index.html`, `styles.css`, `app.js` | La app publicada. `app.js` se genera con `npm run build` y se commitea. |
+| `sw.js`, `manifest-*.webmanifest`, `icons/` | La app instalable (Cambio 54). `sw.js` y los manifiestos también salen de `npm run build` (`scripts/build.mjs`) y se commitean junto con `app.js`: si cambia cualquier archivo publicado, incluido `styles.css` o `index.html`, hay que volver a generar. |
+| `src/instalar.js`, `src/avisos.js`, `src/unoauno.js`, `src/sw.js` | Instalación y actualización, avisos del dispositivo, próximo 1:1 y service worker. |
 | `src/` | Código de la app (Preact + htm). `src/config.js` tiene la dirección y la clave publishable de Supabase; también la usa el dashboard. |
 | `src/perf/motor.js` | Las reglas de cálculo del dashboard como funciones puras. Es la referencia con la que se verificaron los resúmenes de `20_perf_resumen.sql`; la app solo toma de aquí los nombres de proyecto (a través de `equipos.js`). |
 | `src/perf/equipos.js` | Reparto en los tres equipos del Monthly Meeting (Primary, SEO y Copywriters). Es el único lugar de esa regla: lo usan Rendimiento y el dashboard. |
 | `src/perf/qa.js` | Reglas de QA: bug (Failed/Critical), oportunidad (Opportunity/Observed), sin falla (Passed o respuesta NA; NA mezclado con Fixed es bug) y en curso, fuera del cálculo. Único lugar en JS (dashboard, `motor.js` y Rendimiento); su par en SQL está en `23_perf_qa_reglas.sql`. |
 | `dashboard/` | Vistas detalladas y comparativas del Performance Dashboard (admin y líderes). Lee el esquema `perf` y comparte la sesión con la app. Las personas del equipo ven ahí un aviso que las manda a "My performance". |
 | `supabase/NN_*.sql` | Cambios de la base, numerados en el orden en que se ejecutan. Cada uno dice al inicio qué hace y después de cuál va. |
-| `supabase/functions/` | Edge Functions: `coach` (IA de reuniones), `bamboo-sync` (horas desde BambooHR) y `ai-proxy` (IA del dashboard, con topes de costo). |
+| `supabase/functions/` | Edge Functions: `coach` (IA de reuniones), `bamboo-sync` (horas desde BambooHR), `avisos` (notificaciones a los dispositivos) y `ai-proxy` (IA del dashboard, con topes de costo). |
 | `supabase/carga/` | Carga inicial de los datos de MS Dash en `perf` y la comparación de totales (ver su `LEEME.md`). |
 | `supabase/PASOS_BAMBOO.md` | Pasos para configurar la integración con BambooHR. |
 | `scripts/respaldo.sh` | Respaldo completo con un solo comando (ver *Respaldos*). |
@@ -51,13 +53,20 @@ Este repo es público: aquí no van nombres, correos ni datos del equipo. Esos d
    | `26_perf_deshacer_seguro.sql` (antes de publicar el dashboard) | 37 · subidas sin duplicados y "Deshacer" sin borrar el historial | pendiente |
    | `35_personas_bamboo.sql` (después del 34 y antes de publicar `bamboo-sync`) | 52 · personas nuevas y bajas desde Bamboo | pendiente |
    | `36_carga_feriados.sql` | 53 · carga masiva de feriados desde el archivo oficial | pendiente |
+   | `37_app_instalable.sql` (después del 36 y antes de publicar `avisos` y `coach`) | 54 · app instalable, avisos y bajas inmediatas | pendiente |
 
 3. **Exponer el esquema `perf`** en la API (Settings → API → Exposed schemas).
 4. **Cargar los datos del dashboard** en `perf`: `supabase/carga/LEEME.md`. Los ajustes con nombres del equipo (`app_settings.team_config`) están en un SQL privado.
-5. **Edge Functions:** publicar `coach`, `bamboo-sync` y `ai-proxy`. Secretos: `ANTHROPIC_API_KEY` y `BAMBOO_API_KEY` (opcional: `BAMBOO_SUBDOMAIN`).
+5. **Edge Functions:** publicar `coach`, `bamboo-sync`, `ai-proxy` y `avisos` (esta última con "Verify JWT" apagado: valida cada llamada por su cuenta). Secretos: `ANTHROPIC_API_KEY`, `BAMBOO_API_KEY` (opcional: `BAMBOO_SUBDOMAIN`) y, para los avisos, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` y `VAPID_SUBJECT` (`mailto:…`). Las claves VAPID se crean con `npx web-push generate-vapid-keys` y nunca van en el repo; si se cambian, cada persona vuelve a registrar su dispositivo al abrir la app.
 6. **App:** `npm install`, `npm run build` y publicar la raíz del repo (incluida `dashboard/`).
 
 Un SQL nuevo lleva el siguiente número libre y empieza con un encabezado que dice el número de cambio, qué hace y después de cuál archivo va.
+
+## Sesiones, bajas y avisos
+
+- La sesión se mantiene abierta y se cierra tras 30 días sin uso (tarea diaria `limpieza-diaria` en la base).
+- Una persona inactiva (a mano o por Bamboo) pierde el acceso en el momento: sesiones cerradas, dispositivos borrados y entrada bloqueada hasta que un admin reactive su acceso en *Accesos*.
+- Los avisos salen de una cola en la base (`privado.avisos`) y solo llevan un título corto y un enlace. En *Accesos → App y avisos* se eligen las cuentas de prueba y se lanza a todos.
 
 ## Respaldos y exportaciones
 

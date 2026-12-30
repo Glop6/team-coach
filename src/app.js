@@ -5,12 +5,15 @@ import { EN } from "./i18n.js";
 import { deServidor, pareceEspanol } from "./traduce.js";
 import { organize, TEMPLATE_ONE, TEMPLATE_GROUP } from "./organize.js";
 import { HorasView, ReglasView, BambooPersonBlock, MisHoras, MiDesarrollo } from "./bamboo.js";
-import { IncidenciasView, IncidenciasPersona, conteoMes, umbral, nuevas, vistoDesde, esMia, nombreDe, esKudos } from "./incidencias.js";
+import { IncidenciasView, IncidenciasPersona, conteoMes, umbral, nuevas, vistoDesde, esMia, nombreDe, esKudos, IncidentForm } from "./incidencias.js";
 import { MiEspacio, MisIncidencias, MisReuniones, MisPendientes, MisNotas } from "./persona.js";
 import { RendimientoInicio, RendimientoGrupo, RendimientoPersona, hayRendimiento, rangoPerf } from "./rendimiento.js";
-import { AsignarBtn, AsigPanel, AsigPersona, EtiquetaAsig, campanaAsig } from "./asignaciones.js";
+import { AsignarBtn, AsigPanel, AsigPersona, EtiquetaAsig, campanaAsig, AsignarModal, AbrirAsignacion, puedeAsignar, asigDe } from "./asignaciones.js";
 import { PrepV2, LiderazgoPersona } from "./prep.js";
 import { NovedadesPanel, FichaBamboo, campanaNovedades } from "./novedades.js";
+import { iniciarApp, Franjas, SinConexion, InstalarModal, ponerAtajos, ponerNumero } from "./instalar.js";
+import { AvisosModal, InvitarAvisos, LanzarAvisos, avisosAbiertos, renovarAvisos } from "./avisos.js";
+import { UnoAUnoBtn, generarPrep, faltaPrepHoy, prepararHoy } from "./unoauno.js";
 
 const html = htm.bind(h);
 const Ctx = createContext(null);
@@ -28,16 +31,15 @@ export const getLang = () => LANG;
 export const srv = (s) => deServidor(s, LANG);
 
 // ---------------------------------------------------------------------
-// Cambio 24: texto libre en español → inglés con IA (una vez por texto; se guarda en el servidor y en el navegador).
+// Cambio 24: texto libre en español → inglés con IA (una vez por texto; se guarda en el servidor; en el navegador, solo mientras la app está abierta: Cambio 54).
 // El original no se toca: en ES se ve tal como se escribió.
 // ---------------------------------------------------------------------
-const TX_KEY = "tc-tx-v1";
-let txCache = new Map();
-try { txCache = new Map(JSON.parse(localStorage.getItem(TX_KEY) || "[]")); } catch (_) {}
+const txCache = new Map();
+// Cambio 54: antes las traducciones y los borradores quedaban en el dispositivo; se borran
+try { for (const k of Object.keys(localStorage)) if (k === "tc-tx-v1" || k.startsWith("tc-borrador-")) localStorage.removeItem(k); } catch (_) {}
 const txPend = new Set(), txFallo = new Set(), txSubs = new Set();
 let txTimer = null, txApi = null;
 export const setTxApi = (api) => { txApi = api?.fn && !api.demo ? api : null; };
-const txGuardar = () => { try { localStorage.setItem(TX_KEY, JSON.stringify([...txCache].slice(-1500))); } catch (_) {} };
 async function txEnviar() {
   const lote = [...txPend].slice(0, 40);
   lote.forEach((x) => txPend.delete(x));
@@ -46,7 +48,6 @@ async function txEnviar() {
     const r = await txApi.fn("translate", { texts: lote });
     for (const [k, v] of Object.entries(r?.results ?? {})) if (typeof v === "string") txCache.set(k, v);
     for (const x of lote) if (!txCache.has(x)) txFallo.add(x);
-    txGuardar();
   } catch (_) { lote.forEach((x) => txFallo.add(x)); }
   txSubs.forEach((f) => f());
   if (txPend.size) txTimer = setTimeout(txEnviar, 60);
@@ -802,7 +803,7 @@ function EditPerson({ person, onClose, defaultGroup }) {
         <label class="grow">${t("Estado")}<select value=${f.status} onChange=${set("status")}>${["activo", "pausado", "inactivo", "salió"].map((s) => html`<option value=${s}>${t(s)}</option>`)}</select></label>
         <label class="check grow"><input type="checkbox" checked=${!!f.is_lead} onChange=${set("is_lead")} /> ${t("Es lead")}</label>
       </div>
-      <p class="small muted">${t("Si pasa a inactivo o salió, deja de aparecer para su lead. Su historial se conserva.")}</p>
+      <p class="small muted">${t("Si pasa a inactivo o salió, su acceso se cierra al instante en todos sus dispositivos y deja de aparecer para su lead. Su historial se conserva.")}</p>
       <div class="row end"><button type="button" onClick=${onClose}>${t("Cancelar")}</button><button class="primary">${t("Guardar")}</button></div>
     </form>
   <//>`;
@@ -856,7 +857,8 @@ function AddToGroup({ lead, onClose }) {
 const fmtCuando = (ts) => `${fmtDate(String(ts).slice(0, 10))} ${String(new Date(ts).toTimeString()).slice(0, 5)}`;
 // Cambio 18: preparación sobria (resumen arriba, detalle plegado) en pantalla dividida con las notas
 function PrepContent({ person, history, onGenerated, onPrep }) {
-  const { api } = useApp();
+  const ctx = useApp();
+  const { api } = ctx;
   const previas = (history ?? []).filter((g) => g.kind === "prep");
   const [sel, setSel] = useState(previas[0] ?? null);
   const [prep, setPrep] = useState(previas[0]?.result ?? null);
@@ -865,13 +867,13 @@ function PrepContent({ person, history, onGenerated, onPrep }) {
   const generar = async () => {
     setBusy(true); setErr("");
     try {
-      const r = await api.fn("prep", { person_id: person.id, lang: LANG });
+      const r = await generarPrep(api, person.id);
       const g = r.generation ? { ...r.generation, kind: "prep", result: r.prep } : { id: "nuevo", kind: "prep", result: r.prep, created_at: new Date().toISOString(), created_by_name: t("tú") };
       setPrep(r.prep); setSel(g); onGenerated?.(g);
     } catch (x) { setErr(srv(x.message)); }
     setBusy(false);
   };
-  useEffect(() => { if (!previas.length) generar(); }, []);
+  useEffect(() => { if (!previas.length || faltaPrepHoy(ctx, person.id, previas)) generar(); }, []);   // Cambio 54: si hoy hay 1:1, la de hoy
   const otraVez = () => {
     if (sel && !confirm(t("Ya hay una preparación del {d}. ¿Generar otra con IA?", { d: fmtCuando(sel.created_at) }))) return;
     generar();
@@ -998,6 +1000,7 @@ function PersonView({ id }) {
       </div>
       <div class="head-actions">
         <button class="primary" onClick=${() => go("#/preparar/" + p.id)}>${t("Preparar reunión")}</button>
+        <${UnoAUnoBtn} person=${p} />
         ${(() => { const u = (aiHist ?? []).find((g) => g.kind === "prep"); return u ? html`<span class="small muted ai-last" title=${t("Generado con IA por {p} · {d}", { p: u.created_by_name ?? "—", d: fmtCuando(u.created_at) })}>${t("Última: {d} · {p}", { d: fmtDate(String(u.created_at).slice(0, 10)), p: firstName(u.created_by_name ?? "") })}</span>` : null; })()}
         ${(isAdmin || (!isMe && !idx.isLead(p.id))) && html`<button onClick=${() => setModal("note")}>${t("Agregar nota")}</button><button onClick=${() => setModal("task")}>${t("Agregar tarea")}</button>`}
         <${AsignarBtn} person=${p} />
@@ -1275,16 +1278,16 @@ function NewMeeting() {
   </section>`;
 }
 
-// Formulario de reunión (también se usa al lado de la preparación). El borrador se guarda en este navegador.
+// Formulario de reunión (también se usa al lado de la preparación). El borrador se guarda solo mientras la ventana está abierta (Cambio 54).
 function MeetingForm({ personId, compact, onSaved }) {
   const { api, reload, isAdmin, me, data, idx } = useApp();
   const llave = "tc-borrador-" + (personId ?? "nueva");
   const [f, setF] = useState(() => {
     const base = { person_id: personId ?? (isAdmin ? "" : me?.person_id ?? ""), kind: "1-1", meeting_date: today(), title: "", transcript: "", shared_with_lead: true };
-    try { const b = JSON.parse(localStorage.getItem(llave) || "null"); if (b && b.transcript) return { ...base, ...b, person_id: base.person_id || b.person_id }; } catch (_) {}
+    try { const b = JSON.parse(sessionStorage.getItem(llave) || "null"); if (b && b.transcript) return { ...base, ...b, person_id: base.person_id || b.person_id }; } catch (_) {}
     return base;
   });
-  useEffect(() => { try { if (f.transcript.trim()) localStorage.setItem(llave, JSON.stringify(f)); else localStorage.removeItem(llave); } catch (_) {} }, [f]);
+  useEffect(() => { try { if (f.transcript.trim()) sessionStorage.setItem(llave, JSON.stringify(f)); else sessionStorage.removeItem(llave); } catch (_) {} }, [f]);
   const [busy, setBusy] = useState("");
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
   const withLead = idx.isLead(f.person_id);
@@ -1301,7 +1304,7 @@ function MeetingForm({ personId, compact, onSaved }) {
       await onSaved?.(m);
       if (mode === "ai") await api.fn("analyze", { meeting_id: m.id });
       else await organizeMeeting(api, data, idx, m);
-      try { localStorage.removeItem(llave); } catch (_) {}
+      try { sessionStorage.removeItem(llave); } catch (_) {}
       await reload(); go("#/revisar/" + m.id);
     } catch (x) { toast(x.message, "bad"); setBusy(""); }
   };
@@ -1998,6 +2001,7 @@ function AccessView() {
       <div class="row">${sinAcceso.length > 0 && html`<button class="primary" onClick=${() => setModal({ bulk: true })}>${t("Crear accesos del equipo ({n})", { n: sinAcceso.length })}</button>`}
       ${personas.length > 0 && html`<button onClick=${() => setModal({ claves: true })}>${t("Nuevas contraseñas para el equipo")}</button>`}
       <button onClick=${() => setModal({ edit: true })}>${t("Agregar persona")}</button></div></header>
+    <${LanzarAvisos} />
     <table class="tbl access">
       <thead><tr><th>${t("Persona")}</th><th>${t("Usuario")}</th><th></th></tr></thead>
       <tbody>${leads.map((p) => {
@@ -2266,10 +2270,31 @@ function Shell({ api, session, onLang }) {
   const [hecha, setHecha] = useState(null); // Cambio 20: tarea recién completada → ofrecer comentario
   const route = useRoute();
 
+  const cargado = useRef(0);
   const reload = useCallback(async () => {
-    try { setData(await api.loadAll()); } catch (x) { setErr(srv(x.message)); }
+    try { setData(await api.loadAll()); setErr(""); cargado.current = Date.now(); }
+    catch (x) { if (cargado.current) toast(x.message, "bad"); else setErr(x.message); }   // con la app ya abierta, un fallo no borra la pantalla
   }, []);
   useEffect(() => { reload(); }, []);
+  // Cambio 54: tiempo real. La base avisa que algo cambió y se vuelve a cargar en silencio (lo que se está escribiendo no se toca).
+  useEffect(() => {
+    if (!api.escuchar) return;
+    let timer = null, corriendo = false, otra = false;
+    const silencio = async () => {
+      if (corriendo) { otra = true; return; }
+      corriendo = true;
+      try { setData(await api.loadAll()); setErr(""); cargado.current = Date.now(); } catch (_) {}
+      corriendo = false;
+      if (otra) { otra = false; pronto(); }
+    };
+    const pronto = () => { clearTimeout(timer); timer = setTimeout(silencio, 500); };
+    // El teléfono corta la conexión en segundo plano: al volver se pone al día
+    const volver = () => { if (document.visibilityState === "visible" && navigator.onLine && Date.now() - cargado.current > 60000) pronto(); };
+    const dejar = api.escuchar(session.user.id, pronto);
+    document.addEventListener("visibilitychange", volver); addEventListener("online", volver);
+    return () => { clearTimeout(timer); dejar(); document.removeEventListener("visibilitychange", volver); removeEventListener("online", volver); };
+  }, []);
+  const [modal, setModal] = useState(null);   // Cambio 54: "instalar" | "avisos"
   // Cambio 13: Bamboo se carga aparte (si falla, el resto de la app sigue igual)
   const [bamboo, setBamboo] = useState(null);
   const meRole = data?.profiles.find((p) => p.id === session.user.id)?.role;
@@ -2315,7 +2340,19 @@ function Shell({ api, session, onLang }) {
     }
   }, [me]);
 
-  if (err) return html`<main class="center"><p class="error">${t("No pude cargar los datos: {e}", { e: err })}</p><button onClick=${() => api.signOut()}>${t("Salir")}</button></main>`;
+  // Cambio 54: atajos según el rol, número en el ícono, registro del dispositivo y preparación de los 1:1 de hoy
+  const abiertos = !!me && !me.disabled && avisosAbiertos({ data, isAdmin: me.role === "admin", session });
+  useEffect(() => {
+    if (!data || !me) return;
+    ponerAtajos(me.role === "member", !!data.asig?.puede);
+    const mias = data.actions.filter((a) => OPEN.includes(a.status) && a.due_date && daysUntil(a.due_date) <= 0 && ((me.person_id && a.owner_id === me.person_id) || (me.role === "admin" && !a.owner_id))).length;
+    ponerNumero(mias + (me.person_id ? (data.asig?.lista ?? []).filter((a) => a.person_id === me.person_id && a.estado === "pendiente" && a.hasta >= today()).length : 0));
+    if (!me.disabled) prepararHoy({ api, data, idx, isMember: me.role === "member" });
+  }, [data, me]);
+  useEffect(() => { if (abiertos) renovarAvisos(api); }, [abiertos]);
+
+  if (err) return !navigator.onLine || /fetch|network|load failed/i.test(err) ? html`<${SinConexion} onReintentar=${reload} />`
+    : html`<main class="center"><p class="error">${t("No pude cargar los datos: {e}", { e: srv(err) })}</p><button onClick=${() => api.signOut()}>${t("Salir")}</button></main>`;
   if (!data) return html`<main class="center"><${Busy} /></main>`;
 
   const profile = me ?? { role: "member" };
@@ -2342,7 +2379,7 @@ function Shell({ api, session, onLang }) {
     // Cambio 20b: la persona del equipo navega solo por lo suyo
     page = { horas: html`<${MisHoras} />`, incidencias: html`<${MisIncidencias} />`, reuniones: html`<${MisReuniones} />`,
       pendientes: html`<${MisPendientes} />`, desarrollo: html`<${MiDesarrollo} />`, notas: html`<${MisNotas} />`,
-      rendimiento: conRendimiento ? html`<${RendimientoInicio} />` : null }[route.page] ?? html`<${MiEspacio} />`;
+      rendimiento: conRendimiento ? html`<${RendimientoInicio} />` : null }[route.page] ?? (["nueva-idea", "nuevo-kudo"].includes(route.page) ? null : html`<${MiEspacio} />`);
   } else switch (route.page) {
     case "persona": page = html`<${PersonView} id=${route.id} key=${route.id} />`; break;
     case "reuniones": page = html`<${MeetingsView} />`; break;
@@ -2360,8 +2397,17 @@ function Shell({ api, session, onLang }) {
     case "rendimiento": page = html`<${RendimientoInicio} />`; break;
     case "rendimiento-grupo": page = html`<${RendimientoGrupo} id=${route.id} key=${route.id} />`; break;
     case "rendimiento-persona": page = html`<${RendimientoPersona} id=${route.id} key=${route.id} />`; break;
+    case "nueva-idea": page = html`<${IdeasView} />`; break;
+    case "nuevo-kudo": page = html`<${IncidenciasView} />`; break;
     default: page = html`<${TeamView} />`;
   }
+  // Cambio 54: atajos del ícono y enlaces de los avisos. Se abren encima de su página y al cerrar vuelven a ella.
+  const cerrarEn = (h) => () => go(h);
+  const encima = route.page === "asignar" ? (puedeAsignar(ctx) ? html`<${AsignarModal} onClose=${cerrarEn(isMember ? "#/mi" : "#/equipo")} />` : null)
+    : route.page === "asignacion" ? html`<${AbrirAsignacion} id=${route.id} key=${route.id} onClose=${cerrarEn(isMember ? "#/mi" : "#/equipo")} />`
+    : route.page === "nueva-idea" && !isMember ? html`<${IdeaForm} onClose=${cerrarEn("#/ideas")} />`
+    : route.page === "nuevo-kudo" && !isMember ? html`<${IncidentForm} tipo="kudos" onClose=${cerrarEn("#/incidencias")} />` : null;
+  if (route.page === "asignar" && !puedeAsignar(ctx)) page = null;
   const nav = isMember ? [["mi", t("Mi espacio"), null], ["horas", t("Mis horas"), null], ["incidencias", t("Incidencias y kudos"), incNuevas || null],
     ["reuniones", t("Mis reuniones"), null], ["pendientes", t("Mis pendientes"), lateCount || null], ["desarrollo", t("Mi desarrollo"), null], ["notas", t("Notas de mi líder"), null],
     ...(conRendimiento ? [["rendimiento", t("Mi rendimiento"), null]] : [])] : [
@@ -2374,7 +2420,7 @@ function Shell({ api, session, onLang }) {
     ["ideas", t("Banco de ideas"), null],
     ...(isAdmin ? [["validar", t("Por revisar"), toReview || null], ["accesos", t("Accesos"), null], ["reglas", t("Reglas"), null]] : [["reglas", t("Feriados"), null]]),
   ];
-  const active = isMember ? (["horas", "incidencias", "reuniones", "pendientes", "desarrollo", "notas", "rendimiento"].includes(route.page) ? route.page : "mi") : { persona: "equipo", reunion: "reuniones", revisar: "reuniones", preparar: "equipo", "rendimiento-grupo": "rendimiento", "rendimiento-persona": "rendimiento" }[route.page] ?? route.page;
+  const active = isMember ? (["horas", "incidencias", "reuniones", "pendientes", "desarrollo", "notas", "rendimiento"].includes(route.page) ? route.page : "mi") : { persona: "equipo", reunion: "reuniones", revisar: "reuniones", preparar: "equipo", "rendimiento-grupo": "rendimiento", "rendimiento-persona": "rendimiento", "nueva-idea": "ideas", "nuevo-kudo": "incidencias", asignar: "equipo", asignacion: "equipo" }[route.page] ?? route.page;
 
   return html`<${Ctx.Provider} value=${ctx}>
     <div class="shell">
@@ -2391,13 +2437,18 @@ function Shell({ api, session, onLang }) {
           ${api.demo && html`<span class="small gold-t">${t("Modo demo")}</span>`}
           <${LangSwitch} onLang=${setLang} />
           <${ThemeSwitch} />
+          ${abiertos && html`<button class="link small" onClick=${() => setModal("avisos")}>${t("Mis avisos")}</button>
+          <button class="link small" onClick=${() => setModal("instalar")}>${t("Instalar Team Coach")}</button>`}
           <button class="link small" onClick=${() => setPwModal(true)}>${t("Cambiar contraseña")}</button>
           <button class="link small" onClick=${() => api.signOut()}>${t("Salir")}</button>
         </div>
       </aside>
-      <main class="main">${page ?? html`<section class="page"><${Empty}>${t("No tienes acceso a esta sección.")}<//></section>`}</main>
+      <main class="main"><${InvitarAvisos} onAvisos=${() => setModal("avisos")} onInstalar=${() => setModal("instalar")} />${page ?? html`<section class="page"><${Empty}>${t("No tienes acceso a esta sección.")}<//></section>`}</main>
     </div>
     ${pwModal && html`<${ChangePassword} onClose=${() => setPwModal(false)} />`}
+    ${encima}
+    ${modal === "instalar" && html`<${InstalarModal} onClose=${() => setModal(null)} />`}
+    ${modal === "avisos" && html`<${AvisosModal} onClose=${() => setModal(null)} onInstalar=${() => setModal("instalar")} />`}
     ${hecha && html`<${AlCompletar} a=${hecha} onClose=${() => setHecha(null)} />`}
     ${profile.must_change_password && isMember && !api.demo && html`<${ChangePassword} forced=${true} onClose=${() => {}} />`}
     <datalist id="cats">${CATS.map((c) => html`<option value=${c} />`)}</datalist>
@@ -2406,6 +2457,7 @@ function Shell({ api, session, onLang }) {
 
 function Root({ api }) {
   const [session, setSession] = useState(undefined);
+  const [cerrado, setCerrado] = useState(false);   // Cambio 54: el admin cerró este acceso
   const [, setLangTick] = useState(0);
   const onLang = (l) => {
     LANG = l === "en" ? "en" : "es";
@@ -2415,13 +2467,23 @@ function Root({ api }) {
   };
   useEffect(() => {
     document.documentElement.lang = LANG;
-    api.session().then(setSession);
-    api.onAuth((s) => setSession(s));
+    const entrar = () => api.session().then(setSession);
+    entrar();
+    api.onAuth((s) => { if (s) setCerrado(false); setSession(s); });
+    api.onAccesoCerrado?.(() => setCerrado(true));
+    // Sin internet la sesión guardada no se puede renovar: al volver, se revisa otra vez (no se pide entrar de nuevo)
+    const f = () => { setLinea(navigator.onLine); if (navigator.onLine) entrar(); };
+    addEventListener("online", f); addEventListener("offline", f);
   }, []);
+  const [linea, setLinea] = useState(navigator.onLine);
+  if (!session && !linea) return html`<${SinConexion} onReintentar=${() => location.reload()} />`;
   if (session === undefined) return html`<main class="center"><${Busy} /></main>`;
-  return html`${session ? html`<${Shell} api=${api} session=${session} onLang=${onLang} key=${session.user.id} />` : html`<${Login} api=${api} onLang=${onLang} />`}<${Toasts} />`;
+  if (cerrado) return html`<main class="center"><div class="aviso-card"><h2>${t("Acceso desactivado")}</h2><p class="muted">${t("Tu acceso a Team Coach está desactivado. Si crees que es un error, habla con Gus.")}</p>
+    ${!session && html`<button onClick=${() => setCerrado(false)}>${t("Volver al inicio")}</button>`}</div></main>`;
+  return html`<${Franjas} />${session ? html`<${Shell} api=${api} session=${session} onLang=${onLang} key=${session.user.id} />` : html`<${Login} api=${api} onLang=${onLang} />`}<${Toasts} />`;
 }
 
 export function start(api) {
+  if (!api.demo) iniciarApp();
   render(html`<${Root} api=${api} />`, document.getElementById("app"));
 }

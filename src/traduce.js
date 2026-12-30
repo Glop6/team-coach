@@ -140,6 +140,11 @@ const EXACTAS = {
   "Esta carga ya se deshizo.": "This upload was already undone.",
   "No pude leer el archivo. Tiene que ser un .xlsx (en Google Sheets: Archivo → Descargar → Microsoft Excel).": "Couldn't read the file. It must be an .xlsx (in Google Sheets: File → Download → Microsoft Excel).",
   "Tu acceso está desactivado.": "Your access is disabled.",
+  "Esta persona está inactiva. Primero márcala como activa en Equipo y después reactiva su acceso.": "This person is inactive. Set them to active in Team first, then restore their access.",
+  "El navegador está tardando en activar los avisos. Espera un minuto y vuelve a intentarlo.": "Your browser is taking a while to turn on notifications. Wait a minute and try again.",
+  "Este navegador no es compatible con los avisos.": "This browser doesn't support notifications.",
+  "No se pudo enviar el aviso de prueba. Apaga y vuelve a activar los avisos.": "Couldn't send the test notification. Turn notifications off and on again.",
+  "Faltan los secretos VAPID en Supabase (Edge Functions → Secrets).": "The VAPID secrets are missing in Supabase (Edge Functions → Secrets).",
 };
 
 /** Traduce un texto del servidor al inglés (si la app está en inglés). */

@@ -5702,8 +5702,18 @@ async function afterLogin(session){
   await startApp(user);
 }
 
+// Cambio 54: al salir no queda copia de los casos en este navegador (los ajustes propios, sí)
+async function clearLocalCases(){
+  try{
+    const db = await new Promise((ok, no)=>{ const r = indexedDB.open('coderoad_dash_db', 1); r.onupgradeneeded = ()=>r.result.createObjectStore('kv'); r.onsuccess = ()=>ok(r.result); r.onerror = no; });
+    await new Promise(ok=>{ const tx = db.transaction('kv', 'readwrite'), kv = tx.objectStore('kv');
+      kv.getAllKeys().onsuccess = e=>e.target.result.forEach(k=>{ if(!String(k).endsWith('meta:settings')) kv.delete(k); });
+      tx.oncomplete = tx.onerror = ok; });
+  }catch(e){}
+}
 async function signOutAndReload(){
-  try{ await sb.auth.signOut(); }catch(e){}
+  await clearLocalCases();
+  try{ await sb.auth.signOut({ scope: 'local' }); }catch(e){}
   location.reload();
 }
 
@@ -5850,7 +5860,8 @@ function goToTeamCoach(msgHtml){
     <a class="btn primary" href="../" style="display:block; text-align:center; text-decoration:none;">Open Team Coach</a>`);
 }
 async function denyAccess(msg){
-  try{ await sb.auth.signOut(); }catch(e){}
+  await clearLocalCases();
+  try{ await sb.auth.signOut({ scope: 'local' }); }catch(e){}
   showLogin(msg);
 }
 
