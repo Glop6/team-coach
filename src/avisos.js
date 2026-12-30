@@ -82,6 +82,7 @@ const TIPOS = () => [
   ["kudos", t("Kudos"), t("En el resumen de la mañana")],
   ["asig_confirmada", t("Asignación confirmada"), t("En el resumen de la mañana"), "lider"],
   ["tarea_semana", t("Tareas que vencen esta semana"), t("En el resumen de la mañana")],
+  ["tip", t("Tips nuevos"), t("En el resumen de la mañana")],
   ["coverage", t("Mañana estás en coverage"), t("El día anterior a las 17:00, con sonido, y en el resumen del día")],
   ["coverage_cambio", t("Cambios en tu coverage"), t("Al instante, sin sonido")],
   ["coverage_feriado", t("Feriados y coverage"), t("Al instante, sin sonido")],

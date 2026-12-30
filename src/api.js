@@ -278,6 +278,38 @@ export function createApi() {
         return out;
       } catch (e) { return { available: false, error: e.message }; }
     },
+    // Cambio 59: Tips & Tricks y Request Log. Sin el SQL 42 no aparecen y el resto sigue igual.
+    async loadTips() {
+      try {
+        const [lista, lecturas, sinLeer] = await Promise.all([
+          sb.from("tips").select("*").order("created_at", { ascending: false }).limit(1000).then(check),
+          this.todasLasFilas(() => sb.from("tip_lecturas").select("*").order("tip_id").order("user_id")),
+          this.rpcTodo("tips_sin_leer"),
+        ]);
+        return { available: true, lista: lista ?? [], lecturas, sinLeer };
+      } catch (e) { return { available: false, error: e.message, lista: [], lecturas: [], sinLeer: [] }; }
+    },
+    async loadPedidos() {
+      try {
+        const [puede, grupos, resumen, personas, lista] = await Promise.all([
+          this.rpc("pedidos_puede"),
+          sb.from("pedidos_grupos").select("*").order("id").then(check),
+          this.rpcTodo("pedidos_resumen"),
+          this.rpc("pedidos_personas"),
+          this.todasLasFilas(() => sb.from("pedidos").select("*").order("fecha", { ascending: false }).order("created_at", { ascending: false }).order("id")),
+        ]);
+        const [gente, importaciones, registradores] = await Promise.all([
+          puede ? this.rpc("pedidos_gente") : [],
+          puede === "todo" ? sb.from("pedidos_importaciones").select("*").order("at", { ascending: false }).limit(20).then(check) : [],
+          puede === "todo" ? sb.from("pedidos_registradores").select("user_id").then(check) : [],
+        ]);
+        return { available: true, puede, grupos, resumen, personas: personas ?? [], lista, gente: gente ?? [], importaciones: importaciones ?? [], registradores: (registradores ?? []).map((x) => x.user_id) };
+      } catch (e) { return { available: false, error: e.message }; }
+    },
+    async todasLasFilas(q) {   // consulta con más de 1000 filas
+      const out = [];
+      for (let i = 0; ; i += 1000) { const x = check(await q().range(i, i + 999)) ?? []; out.push(...x); if (x.length < 1000) return out; }
+    },
     async rpcTodo(name, args) {   // rpc con más de 1000 filas
       const out = [];
       for (let i = 0; ; i += 1000) { const x = check(await sb.rpc(name, args).range(i, i + 999)) ?? []; out.push(...x); if (x.length < 1000) return out; }

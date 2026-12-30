@@ -18,6 +18,8 @@ import { FeedbackBtn, FeedbackModal, FeedbackView, EncuestaModal, campanaFeedbac
 import { CoverageView, InicioCoverage, MiEquipo } from "./coverage.js";
 import { ClienteView } from "./coverage_cliente.js";
 import { AreasView, PrioridadesModal } from "./areas.js";
+import { TipsView, tipsPendientes } from "./tips.js";
+import { PedidosView } from "./pedidos.js";
 import { UnoAUnoBtn, generarPrep, faltaPrepHoy, prepararHoy } from "./unoauno.js";
 
 const html = htm.bind(h);
@@ -2316,6 +2318,11 @@ function Shell({ api, session, onLang }) {
   const [cov, setCov] = useState(null);
   const reloadCov = useCallback(async () => setCov(api.loadCoverage ? await api.loadCoverage() : { available: false, error: "demo" }), []);
   useEffect(() => { if (data) reloadCov(); }, [data]);
+  // Cambio 59: Tips & Tricks y Request Log
+  const [tips, setTips] = useState(null), [pedidos, setPedidos] = useState(null);
+  const reloadTips = useCallback(async () => setTips(api.loadTips ? await api.loadTips() : { available: false, error: "demo" }), []);
+  const reloadPedidos = useCallback(async () => setPedidos(api.loadPedidos ? await api.loadPedidos() : { available: false, error: "demo" }), []);
+  useEffect(() => { if (data) { reloadTips(); reloadPedidos(); } }, [data]);
   // Cambio 28: rendimiento (perf). Se carga aparte; sin el SQL 19/20 la sección no aparece.
   const [perf, setPerf] = useState(null);
   useEffect(() => {
@@ -2385,7 +2392,7 @@ function Shell({ api, session, onLang }) {
     api.markSeen(kind).catch(() => {});
   };
   setTxApi(api);
-  const ctx = { api, data, reload, idx, me: profile, isAdmin, isMember, session, reviewsPending, bamboo, reloadBamboo, cov, reloadCov, perf, seen: seenRows, markSeen, alCompletar: setHecha, fotoDe };
+  const ctx = { api, data, reload, idx, me: profile, isAdmin, isMember, session, reviewsPending, bamboo, reloadBamboo, cov, reloadCov, tips, reloadTips, pedidos, reloadPedidos, perf, seen: seenRows, markSeen, alCompletar: setHecha, fotoDe };
   const conRendimiento = hayRendimiento(ctx);
   const conFeedback = hayFeedback(ctx);
   const incNuevas = data.incidents_error ? 0 : nuevas(ctx).length;
@@ -2395,6 +2402,8 @@ function Shell({ api, session, onLang }) {
   if (route.page === "coverage") page = html`<${CoverageView} id=${route.id} />`;   // Cambio 57: igual para todos los roles
   else if (route.page === "coverage-cliente") page = html`<${ClienteView} id=${route.id} key=${route.id} />`;
   else if (route.page === "coverage-areas") page = html`<${AreasView} />`;   // Cambio 58
+  else if (route.page === "tips") page = html`<${TipsView} />`;   // Cambio 59: iguales para todos los roles
+  else if (route.page === "pedidos") page = html`<${PedidosView} />`;
   else if (isMember) {
     // Cambio 20b: la persona del equipo navega solo por lo suyo
     page = { horas: html`<${MisHoras} />`, incidencias: html`<${MisIncidencias} />`, reuniones: html`<${MisReuniones} />`,
@@ -2432,9 +2441,10 @@ function Shell({ api, session, onLang }) {
     : route.page === "nuevo-kudo" && !isMember ? html`<${IncidentForm} tipo="kudos" onClose=${cerrarEn("#/incidencias")} />`
     : ["nuevo-feedback", "mis-envios"].includes(route.page) && conFeedback ? html`<${FeedbackModal} key=${route.page} pantalla=${pantalla} verMios=${route.page === "mis-envios"} onClose=${cerrarEn(isMember ? "#/mi" : "#/equipo")} />` : null;
   if (route.page === "asignar" && !puedeAsignar(ctx)) page = null;
+  const extras = [...(tips?.available ? [["tips", "Tips & Tricks", tipsPendientes(ctx) || null]] : []), ...(pedidos?.available ? [["pedidos", "Request Log", null]] : [])];
   const nav = isMember ? [["mi", t("Mi espacio"), null], ["coverage", "Coverage", null], ["horas", t("Mis horas"), null], ["incidencias", t("Incidencias y kudos"), incNuevas || null],
     ["reuniones", t("Mis reuniones"), null], ["pendientes", t("Mis pendientes"), lateCount || null], ["desarrollo", t("Mi desarrollo"), null], ["notas", t("Notas de mi líder"), null],
-    ...(conRendimiento ? [["rendimiento", t("Mi rendimiento"), null]] : [])] : [
+    ...(conRendimiento ? [["rendimiento", t("Mi rendimiento"), null]] : []), ...extras] : [
     ["equipo", t("Equipo"), null],
     ["coverage", "Coverage", null],
     ["horas", t("Horas"), null],
@@ -2443,9 +2453,10 @@ function Shell({ api, session, onLang }) {
     ["reuniones", t("Reuniones"), null],
     ["pendientes", t("Pendientes"), lateCount || null],
     ["ideas", t("Banco de ideas"), null],
+    ...extras,
     ...(isAdmin ? [["validar", t("Por revisar"), toReview || null], ["accesos", t("Accesos"), null], ["reglas", t("Reglas"), null], ...(conFeedback ? [["feedback", "Feedback", feedbackNuevos(ctx) || null]] : [])] : [["reglas", t("Feriados"), null]]),
   ];
-  const active = route.page.startsWith("coverage") ? "coverage" : isMember ? (["horas", "incidencias", "reuniones", "pendientes", "desarrollo", "notas", "rendimiento"].includes(route.page) ? route.page : "mi") : { persona: "equipo", reunion: "reuniones", revisar: "reuniones", preparar: "equipo", "preparar-grupo": ["leads", "equipo"].includes(route.id) ? "reuniones" : "equipo", "rendimiento-grupo": "rendimiento", "rendimiento-persona": "rendimiento", "nueva-idea": "ideas", "nuevo-kudo": "incidencias", asignar: "equipo", asignacion: "equipo", prioridades: "equipo", "nuevo-feedback": "equipo", "mis-envios": "equipo" }[route.page] ?? route.page;
+  const active = route.page.startsWith("coverage") ? "coverage" : isMember ? (["horas", "incidencias", "reuniones", "pendientes", "desarrollo", "notas", "rendimiento", "tips", "pedidos"].includes(route.page) ? route.page : "mi") : { persona: "equipo", reunion: "reuniones", revisar: "reuniones", preparar: "equipo", "preparar-grupo": ["leads", "equipo"].includes(route.id) ? "reuniones" : "equipo", "rendimiento-grupo": "rendimiento", "rendimiento-persona": "rendimiento", "nueva-idea": "ideas", "nuevo-kudo": "incidencias", asignar: "equipo", asignacion: "equipo", prioridades: "equipo", "nuevo-feedback": "equipo", "mis-envios": "equipo" }[route.page] ?? route.page;
 
   return html`<${Ctx.Provider} value=${ctx}>
     <div class="shell">
