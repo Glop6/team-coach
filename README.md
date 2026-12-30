@@ -55,6 +55,7 @@ Este repo es público: aquí no van nombres, correos ni datos del equipo. Esos d
    | `36_carga_feriados.sql` | 53 · carga masiva de feriados desde el archivo oficial | pendiente |
    | `37_app_instalable.sql` (después del 36 y antes de publicar `avisos` y `coach`) | 54 · app instalable, avisos y bajas inmediatas | 2026-12-29 |
    | `38_feedback.sql` (después del 37 y antes de publicar la app) | 55 · "Enviar feedback" y encuesta de la primera semana | pendiente |
+   | `40_coverage.sql` (después del 39 y antes de publicar `bamboo-sync` y la app) | 57 · coverage, calendario del equipo, lead de la semana y "Mi equipo" | pendiente |
 
 3. **Exponer el esquema `perf`** en la API (Settings → API → Exposed schemas).
 4. **Cargar los datos del dashboard** en `perf`: `supabase/carga/LEEME.md`. Los ajustes con nombres del equipo (`app_settings.team_config`) están en un SQL privado.

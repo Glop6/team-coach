@@ -561,6 +561,30 @@ export function proximos(equipo: Map<string, any>, reqs: any[], rules: Rules, ho
   return filas;
 }
 
+/** Cambio 57: ausencias aprobadas por persona y día para el coverage, sin tipo ni motivo. "aprobado" = fecha del
+ *  último cambio de estado de la solicitud (Bamboo solo devuelve aquí las aprobadas). */
+export function ausenciasCoverage(reqs: any[], ids: Set<string>, horasDia: number, desde: string, hasta: string) {
+  const out = new Map<string, { bamboo_id: string; day: string; ausente: number; aprobado: string | null }>();
+  for (const r of reqs ?? []) {
+    const id = String(r.employeeId ?? "");
+    if (!ids.has(id)) continue;
+    const aprobado = /^\d{4}-\d{2}-\d{2}/.exec(String(r.status?.lastChanged ?? r.created ?? ""))?.[0] ?? null;
+    for (const [day, cant] of Object.entries(r.dates ?? {})) {
+      if (day < desde || day > hasta) continue;
+      const parte = _num(cant) / ((r.amount?.unit ?? "days") === "hours" ? horasDia : 1);
+      if (parte <= 0) continue;
+      const k = `${id}|${day}`, x = out.get(k);
+      out.set(k, { bamboo_id: id, day, ausente: Math.min(1, r2((x?.ausente ?? 0) + parte)), aprobado: [x?.aprobado, aprobado].filter(Boolean).sort().pop() ?? null });
+    }
+  }
+  return [...out.values()];
+}
+/** Desde el primer día del mes anterior hasta el último de dentro de dos meses. */
+export function rangoCoverage(hoy: string): [string, string] {
+  const [y, m] = hoy.split("-").map(Number);
+  return [iso(new Date(Date.UTC(y, m - 2, 1))), iso(new Date(Date.UTC(y, m + 2, 0)))];
+}
+
 /** Evalúa a todo el equipo en el rango. No llama a nadie: recibe lo que trajo Bamboo. */
 export function evaluarEquipo(equipo: Map<string, any>, entradas: any[], reqs: any[], rules: Rules, dias: string[], ahora: number) {
   const h = procesarHoras(entradas, rules.principales);
@@ -1065,6 +1089,14 @@ export async function sincronizar(db: any, api: Api, opts: { aiKey?: string; aiM
     if (error) avisos.push("Próximas ausencias: falta correr 39_prep_grupal.sql");
     else { await porLotes(fut, 500, (l) => db.from("bamboo_proximos").upsert(l)); proximosHasta = finProx; }
   } catch (e) { avisos.push(`No pude leer las próximas ausencias: ${(e as Error).message}`); }
+
+  // Cambio 57: ausencias aprobadas para el coverage y la capacidad. Si Bamboo no responde, se deja lo que había.
+  try {
+    const [desdeCov, hastaCov] = rangoCoverage(hoy);
+    const aus = ausenciasCoverage((await api("GET", `/time_off/requests?start=${desdeCov}&end=${hastaCov}&status=approved`)) ?? [], new Set(ids), rules.horasDia, desdeCov, hastaCov);
+    const { error } = await db.rpc("coverage_pto_reemplazar", { p_desde: desdeCov, p_hasta: hastaCov, p_filas: aus });
+    if (error) avisos.push(/coverage_pto_reemplazar/.test(error.message) ? "Coverage: falta correr 40_coverage.sql" : `Coverage: ${error.message}`);
+  } catch (e) { avisos.push(`No pude leer las ausencias para el coverage: ${(e as Error).message}`); }
 
   // Goals / training / vacaciones: se reemplazan para quien se pudo leer
   const okIds = (m: Map<string, unknown>) => ids.filter((id) => !(m.get(id) instanceof Error));
