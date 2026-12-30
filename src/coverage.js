@@ -70,18 +70,18 @@ export const hayCoverage = (ctx) => !!ctx.cov?.available;
 /** Capacidad de un día: por área, cuántas personas hay disponibles. Quien está en coverage ese día trabaja aunque sea su feriado.
  *  total, disp, pct y baja cuentan solo el área primaria. otras = disponibles que la tienen de 2.ª, 3.ª y 4.ª, y respaldo, quiénes
  *  son (solo para quien gestiona: los demás no reciben la tabla completa). */
-export function capacidad(ix, day, umbral) {
-  const out = {};
+export function capacidad(ix, day, umbral, { solo = null, sin = SIN_CAPACIDAD } = {}) {   // solo y sin: los usa la vista del cliente (Cambio 61)
+  const out = {}, cuenta = (id) => ix.gente.get(id)?.activa && (!solo || solo.has(id));
   const de = (k) => (out[k] ??= { total: 0, disp: 0, otras: [0, 0, 0], respaldo: [] });
   const libre = (id) => 1 - Math.min(1, Number(ix.conPto(id, day)?.ausente ?? 0) + (ix.enCoverage(id, day) ? 0 : Number(ix.feriadoDe(id, day)?.fraccion ?? 0)));
   for (const [id, ks] of ix.enTabla) {
-    if (!ix.gente.get(id)?.activa) continue;
-    for (const k of ks) if (!SIN_CAPACIDAD.includes(k)) { const x = de(k); x.total++; x.disp += libre(id); }
+    if (!cuenta(id)) continue;
+    for (const k of ks) if (!sin.includes(k)) { const x = de(k); x.total++; x.disp += libre(id); }
   }
   for (const [id, celdas] of ix.areas) {
-    if (!ix.gente.get(id)?.activa) continue;
+    if (!cuenta(id)) continue;
     const n = libre(id), vistas = new Set(celdas[0]);   // un área repetida cuenta una vez, en su mejor lugar
-    celdas.slice(1).forEach((ks, i) => { for (const k of ks) if (!vistas.has(k) && !SIN_CAPACIDAD.includes(k)) { vistas.add(k); const x = de(k); x.otras[i] += n; if (n > 0) x.respaldo.push({ id, i, n }); } });
+    celdas.slice(1).forEach((ks, i) => { for (const k of ks) if (!vistas.has(k) && !sin.includes(k)) { vistas.add(k); const x = de(k); x.otras[i] += n; if (n > 0) x.respaldo.push({ id, i, n }); } });
   }
   for (const x of Object.values(out)) {
     x.pct = x.total ? Math.round((100 * x.disp) / x.total) : null; x.baja = x.total > 0 && x.pct < umbral;

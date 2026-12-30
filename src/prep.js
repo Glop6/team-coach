@@ -141,7 +141,9 @@ export function PrepV2({ person, gen, onPrep }) {
       ${p.foto?.bamboo && html`<p class=${"small pv-bamboo " + (p.foto.bamboo.faltan.length ? "falta" : "ok")}>${p.foto.bamboo.faltan.length
         ? t(p.foto.bamboo.faltan.length === 1 ? "Bamboo: falta 1 día por registrar ({d})" : "Bamboo: faltan {n} días por registrar ({d})", { n: p.foto.bamboo.faltan.length, d: p.foto.bamboo.faltan.map((d) => fmtDate(d)).join(", ") })
         : t("Bamboo: registro completo")}</p>`}
-      <p class="small muted">${metricas.some((m) => m.clave === "capacidad")
+      <p class="small muted">${p.foto?.desglose?.horas_dia
+        ? t("El estado se compara con su propio promedio de los 3 meses anteriores (hasta 10 % peor: bien; 10–25 %: atención; más: en riesgo); el rol es solo referencia. Capacidad: producción y soporte sobre sus horas disponibles (días hábiles sin feriados ni PTO × {h} h); los reworks van aparte.", { h: nf(p.foto.desglose.horas_dia) })
+        : metricas.some((m) => m.clave === "capacidad")
         ? t("El estado se compara con su propio promedio de los 3 meses anteriores (hasta 10 % peor: bien; 10–25 %: atención; más: en riesgo); el rol es solo referencia. Capacidad: producción y soporte sobre sus horas disponibles (días hábiles × 8, sin feriados ni vacaciones); los reworks van aparte.")
         : t("El estado se compara con su propio promedio de los 3 meses anteriores; el rol es solo referencia. Horas de Bamboo: contra el 100 %.")}
         ${p.foto?.datos_hasta && p.foto.datos_hasta < p.generado ? " " + t("Datos de Rendimiento hasta {d}.", { d: fmtDate(p.foto.datos_hasta) }) : ""}</p>`}

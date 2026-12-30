@@ -5,6 +5,7 @@
 //  - Líder: solo sus grupos, con totales completos y capacity. Sin rankings: la lista va por
 //    nombre y la tendencia de cada persona es contra su propio historial.
 //  - Persona: solo lo suyo. Si no tiene casos, la sección no aparece.
+//  Cambio 61: el menú de admin y líderes depende solo del rol; si los datos no cargan, la sección lo dice y deja reintentar.
 //  Los números vienen resumidos de la base (20_perf_resumen.sql), con las reglas de perf/motor.js.
 //  Se cruzan con Team Coach: grupos, reuniones, incidencias, kudos y horas de Bamboo.
 //  LOE en minutos; se muestra en horas.
@@ -12,7 +13,7 @@
 import { h } from "preact";
 import { useState, useMemo, useRef, useEffect } from "preact/hooks";
 import htm from "htm";
-import { useApp, t, getLang, Avatar, Empty, Busy, MEETING_KIND } from "./app.js";
+import { useApp, t, srv, getLang, Avatar, Empty, Busy, MEETING_KIND } from "./app.js";
 import { esKudos } from "./incidencias.js";
 import { PERF_DASHBOARD_URL } from "./config.js";
 import { EQUIPOS, crearReparto, claveNombre } from "./perf/equipos.js";
@@ -187,7 +188,7 @@ function vsAnterior(ahora, antes, mesAntes) {
 function usarRendimiento() {
   const ctx = useApp();
   const { perf, data, bamboo, isAdmin, isMember, me, idx } = ctx;
-  const modelo = useMemo(() => (perf?.available ? construirModelo(perf, data, bamboo) : null), [perf, data, bamboo]);
+  const modelo = useMemo(() => (perf?.available && perf.casos.length ? construirModelo(perf, data, bamboo) : null), [perf, data, bamboo]);
   const misGrupos = isAdmin ? data.groups : idx.groupsLedBy(me?.person_id);
   const idsGrupos = new Set(misGrupos.map((g) => g.id));
   const puedeGrupo = (gid) => isAdmin || idsGrupos.has(gid);
@@ -198,12 +199,14 @@ function usarRendimiento() {
   return { ...ctx, modelo, misGrupos, puedeGrupo, puedePersona, activos, miembros };
 }
 
-// Para el menú: ¿mostrar la sección? (persona sin casos → no)
+// Para el menú: ¿mostrar la sección? Admin y líder con grupos: siempre, cargue o no. Persona: si tiene casos o si no se pudo saber.
 export function hayRendimiento(ctx) {
   const { perf, isAdmin, isMember, me, idx } = ctx;
-  if (!perf?.available || !perf.casos.length) return false;
+  if (perf?.error === "demo") return false;
   if (isAdmin) return true;
   if (isMember) {
+    if (!perf) return false;
+    if (!perf.available) return true;
     const mio = perf.people.find((p) => p.tc_person_id === me?.person_id);
     return !!mio && perf.casos.some((r) => r.person_id === mio.id && r.casos > 0);
   }
@@ -374,8 +377,13 @@ const Migas = ({ partes }) => html`<nav class="rd-migas" aria-label=${t("Ruta")}
 
 function SinAcceso() { return html`<section class="page"><${Empty}>${t("No tienes acceso a esta sección.")}<//></section>`; }
 function Cargando({ perf }) {
+  const { reloadPerf } = useApp();
+  const [busy, setBusy] = useState(false);
   if (!perf) return html`<main class="center"><${Busy} /></main>`;
-  return html`<section class="page narrow"><h1>${t("Rendimiento")}</h1><${Empty}>${perf.available ? t("Todavía no hay datos de rendimiento.") : t("Los datos de rendimiento no están disponibles todavía.")}<//></section>`;
+  const otra = async () => { setBusy(true); await reloadPerf(); setBusy(false); };
+  return html`<section class="page narrow"><h1>${t("Rendimiento")}</h1>${perf.available ? html`<${Empty}>${t("Todavía no hay datos de rendimiento.")}<//>`
+    : html`<div class="warn mt" role="alert"><p>${t("No se pudieron cargar los datos.")}${perf.reintentando ? " " + t("Reintentando…") : ""}</p>
+      <p class="small muted">${srv(perf.error)}</p><button class="primary" disabled=${busy && !perf.reintentando} onClick=${otra}>${t("Reintentar")}</button></div>`}</section>`;
 }
 
 // ---------------------------------------------------------------------

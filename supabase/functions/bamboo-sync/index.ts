@@ -8,7 +8,7 @@
 //  quien Bamboo confirma que salió, sin borrar su historial (35_personas_bamboo.sql).
 //
 //  Quién puede llamarla:
-//    · Gus (admin) desde el botón "Actualizar desde Bamboo" de la app.
+//    · Gus (admin) desde el botón "Actualizar desde Bamboo" de la app, y para la carga única de PTO anterior (Reglas).
 //    · La actualización automática (pg_cron) con el header x-cron-secret.
 //  Al publicarla: desactiva "Verify JWT" (la función valida la sesión por su cuenta).
 //
@@ -585,6 +585,30 @@ export function rangoCoverage(hoy: string): [string, string] {
   return [iso(new Date(Date.UTC(y, m - 2, 1))), iso(new Date(Date.UTC(y, m + 2, 0)))];
 }
 
+/** Cambio 61: carga única del PTO aprobado de meses anteriores, para que la capacidad de esos meses lo descuente.
+ *  Llega hasta el día anterior a lo que ya mantiene la actualización normal. Lee todo antes de escribir: si Bamboo falla a
+ *  medias o no devuelve nada, la base queda como estaba. */
+export async function cargarPtoAnterior(db: any, api: Api, desde: string, ahoraMs = Date.now()) {
+  const rules = await cargarReglas(db);
+  const hoy = iso(new Date(ahoraMs + rules.tz * 3600000)), hasta = addDays(rangoCoverage(hoy)[0], -1);
+  if (!/^20\d{2}-\d{2}-01$/.test(desde) || desde > hasta || Number(hoy.slice(0, 4)) - Number(desde.slice(0, 4)) > 3) throw new Error("Fecha de inicio no válida para cargar el PTO.");
+  const { data: emps, error } = await db.from("bamboo_employees").select("bamboo_id");   // también quienes ya salieron
+  if (error) throw new Error(error.message);
+  const ids = new Set<string>((emps ?? []).map((e: any) => String(e.bamboo_id)));
+  const filas: ReturnType<typeof ausenciasCoverage> = [];
+  for (let ini = desde; ini <= hasta;) {   // de a tres meses
+    const [y, m] = ini.split("-").map(Number), sig = iso(new Date(Date.UTC(y, m + 2, 1))), fin = addDays(sig, -1) < hasta ? addDays(sig, -1) : hasta;
+    filas.push(...ausenciasCoverage((await api("GET", `/time_off/requests?start=${ini}&end=${fin}&status=approved`)) ?? [], ids, rules.horasDia, ini, fin));
+    ini = sig;
+  }
+  if (!filas.length) throw new Error("Bamboo no devolvió ausencias para esos meses. No se cambió nada.");
+  const { data: dias, error: e1 } = await db.rpc("coverage_pto_reemplazar", { p_desde: desde, p_hasta: hasta, p_filas: filas });
+  if (e1) throw new Error(e1.message);
+  const { error: e2 } = await db.from("rule_config").upsert({ key: "pto_desde", value: desde });
+  if (e2) throw new Error(e2.message);
+  return { desde, hasta, dias: Number(dias ?? filas.length), personas: new Set(filas.map((f) => f.bamboo_id)).size };
+}
+
 /** Evalúa a todo el equipo en el rango. No llama a nadie: recibe lo que trajo Bamboo. */
 export function evaluarEquipo(equipo: Map<string, any>, entradas: any[], reqs: any[], rules: Rules, dias: string[], ahora: number) {
   const h = procesarHoras(entradas, rules.principales);
@@ -1096,6 +1120,7 @@ export async function sincronizar(db: any, api: Api, opts: { aiKey?: string; aiM
     const aus = ausenciasCoverage((await api("GET", `/time_off/requests?start=${desdeCov}&end=${hastaCov}&status=approved`)) ?? [], new Set(ids), rules.horasDia, desdeCov, hastaCov);
     const { error } = await db.rpc("coverage_pto_reemplazar", { p_desde: desdeCov, p_hasta: hastaCov, p_filas: aus });
     if (error) avisos.push(/coverage_pto_reemplazar/.test(error.message) ? "Coverage: falta correr 40_coverage.sql" : `Coverage: ${error.message}`);
+    else await db.from("rule_config").upsert({ key: "pto_desde", value: desdeCov }, { onConflict: "key", ignoreDuplicates: true });   // Cambio 61: solo la primera vez
   } catch (e) { avisos.push(`No pude leer las ausencias para el coverage: ${(e as Error).message}`); }
 
   // Goals / training / vacaciones: se reemplazan para quien se pudo leer
@@ -1161,7 +1186,7 @@ if (typeof Deno !== "undefined") Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   const env = (k: string) => Deno.env.get(k);
   const admin = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"));
-  let fuente = "boton";
+  let fuente = "boton", historial = "";
   try {
     const secreto = req.headers.get("x-cron-secret");
     if (secreto) {
@@ -1180,6 +1205,7 @@ if (typeof Deno !== "undefined") Deno.serve(async (req: Request) => {
         if (reciente?.length) return json({ ok: true, skipped: true, message: "Se reflejará en la próxima actualización." });
         fuente = "regla";
       } else if (me?.role !== "admin") return json({ error: "Solo Gus puede actualizar desde Bamboo." }, 403);
+      else if (body?.source === "historial") historial = String(body.desde ?? "-");
     }
     const key = env("BAMBOO_API_KEY");
     if (!key) return json({ error: "Falta el secreto BAMBOO_API_KEY en Supabase (Edge Functions → Secrets)." }, 500);
@@ -1188,6 +1214,9 @@ if (typeof Deno !== "undefined") Deno.serve(async (req: Request) => {
     const { data: enCurso } = await admin.from("bamboo_sync_log").select("id,started_at").is("finished_at", null)
       .gte("started_at", new Date(Date.now() - 4 * 60000).toISOString()).limit(1);
     if (enCurso?.length) return json({ error: "Ya hay una actualización en curso; espera un minuto." }, 409);
+
+    // Cambio 61: carga única de PTO (solo admin). No va al registro: ahí se lee la última actualización completa.
+    if (historial) return json({ ok: true, ...(await cargarPtoAnterior(admin, bambooClient(key, env("BAMBOO_SUBDOMAIN") ?? "coderoad"), historial)) });
 
     const { data: log } = await admin.from("bamboo_sync_log").insert({ source: fuente }).select("id").single();
     try {

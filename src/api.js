@@ -216,7 +216,8 @@ export function createApi() {
       }
     },
     // Cambio 28: rendimiento (datos del Performance Dashboard en el schema perf). Resúmenes por persona y mes
-    // calculados en la base (20_perf_resumen.sql); cada uno recibe solo lo que puede ver. Sin el SQL, no aparece.
+    // calculados en la base (20_perf_resumen.sql); cada uno recibe solo lo que puede ver.
+    // Cambio 61: si falla, devuelve el error; app.js reintenta y el menú no depende de esta carga.
     async loadPerf({ desde, desdeHorario }) {
       const pf = sb.schema("perf");
       const todo = async (q) => {           // pagina de a 1000 filas (límite de la API)
@@ -274,6 +275,13 @@ export function createApi() {
             puede ? sb.from("areas_cambios").select("*").order("id", { ascending: false }).limit(200).then(check) : []]);
           out.areas = { primarias: primarias ?? [], filas, cambios };
         } catch (_) { out.areas = null; }
+        // Cambio 61: quién aparece en la vista del cliente. null = falta el SQL 44 (la vista no se puede exportar).
+        out.cliente = null;
+        if (puede) try {
+          const gente = await this.rpcTodo("coverage_cliente_gente");
+          const [grupos, personas] = await Promise.all([sb.from("coverage_cliente_grupos").select("group_id").then(check), sb.from("coverage_cliente_personas").select("*").then(check)]);
+          out.cliente = { gente: (gente ?? []).map((x) => x.person_id ?? x), grupos: (grupos ?? []).map((x) => x.group_id), personas: personas ?? [] };   // grupos y personas: solo el admin recibe filas
+        } catch (_) { /* sin el SQL 44 */ }
         return out;
       } catch (e) { return { available: false, error: e.message }; }
     },
@@ -321,6 +329,18 @@ export function createApi() {
         throw new Error(msg);
       }
       if (data?.error) throw new Error(data.error);
+      return data;
+    },
+    // Cambio 61: carga única del PTO de meses anteriores (solo admin)
+    async cargarPto(desde) {
+      const { data, error } = await sb.functions.invoke("bamboo-sync", { body: { source: "historial", desde } });
+      if (error) {
+        let msg = error.message;
+        try { const j = await error.context.json(); if (j?.error) msg = j.error; } catch (_) {}
+        throw new Error(msg);
+      }
+      // Una versión anterior de la función ignora "historial" y hace la actualización normal
+      if (!data?.hasta) throw new Error("Falta publicar la función bamboo-sync nueva.");
       return data;
     },
     // Tras un cambio de feriado: pide actualizar (el servidor lo limita a una vez cada 3 min)

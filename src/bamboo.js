@@ -605,6 +605,25 @@ export function ReglasView() {
   </section>`;
 }
 
+/** Cambio 61: la actualización normal trae el PTO desde el mes anterior; esta carga única completa el año para la capacidad. */
+function PtoAnterior() {
+  const { bamboo, api, reloadBamboo } = useApp();
+  const [busy, setBusy] = useState(false);
+  const cfg = (bamboo.rules?.config ?? []).find((r) => r.key === "pto_desde")?.value;
+  if (!cfg || !api.cargarPto) return null;
+  const enero = cfg.slice(0, 4) + "-01-01";
+  const cargar = async () => {
+    setBusy(true);
+    try { const r = await api.cargarPto(enero); toast(t("PTO cargado: {n} días de {p} personas", { n: r.dias, p: r.personas })); await reloadBamboo(); }
+    catch (x) { toast(srv(x.message), "bad"); }
+    setBusy(false);
+  };
+  return html`<div class="block-s mt"><h2>${t("PTO para la capacidad")}</h2>
+    <p>${t("Hay PTO aprobado cargado desde el {d}.", { d: mini(cfg) + " " + cfg.slice(0, 4) })}</p>
+    ${cfg > enero && html`<p class="small muted">${t("La capacidad de los meses anteriores no descuenta PTO hasta que se cargue. Se hace una sola vez y puede tardar un minuto.")}</p>
+      <button disabled=${busy} onClick=${cargar}>${busy ? html`<span class="spinner" aria-hidden="true"></span>${t("Cargando…")}` : t("Cargar PTO desde enero de {a}", { a: enero.slice(0, 4) })}</button>`}</div>`;
+}
+
 function EstadoSync() {
   const { bamboo, data, api, reload } = useApp();
   const log = bamboo.log ?? [];
@@ -637,6 +656,7 @@ function EstadoSync() {
             <td class=${l.ok === false ? "late-t" : ""}>${l.ok === null || l.ok === undefined ? (l.finished_at ? "—" : t("En curso…")) : srv(l.message)}</td></tr>`)}</tbody></table>
       </details>
     </div>
+    <${PtoAnterior} />
 
     <div class="block">
       <h2>${t("Enlace Team Coach ↔ Bamboo")}</h2>
@@ -810,14 +830,18 @@ function Config() {
   const [proy, setProy] = useState((cfg.main_projects ?? ["DDC"]).join(", "));
   const [horas, setHoras] = useState(String(cfg.hours_per_day ?? 8));
   const [limite, setLimite] = useState(String(cfg.deadline_hour ?? 8));
+  const [efectivas, setEfectivas] = useState(String(cfg.effective_hours_per_day ?? 6.5));   // Cambio 61
   const guardar = async (e) => {
     e.preventDefault();
     const lista = proy.split(",").map((x) => x.trim()).filter(Boolean);
     if (!lista.length) return toast(t("Pon al menos un proyecto principal."), "bad");
+    const ef = Number(String(efectivas).replace(",", "."));
+    if (!(ef >= 1 && ef <= 12)) return toast(t("Las horas efectivas van de 1 a 12."), "bad");
     try {
       await api.upsert("rule_config", [
         { key: "main_projects", value: lista },
         { key: "hours_per_day", value: Number(horas) || 8 },
+        { key: "effective_hours_per_day", value: ef },
         { key: "deadline_hour", value: Math.min(Math.max(Number(limite) || 8, 0), 23) },
       ]);
       toast(t("Configuración guardada")); reloadBamboo();
@@ -827,10 +851,12 @@ function Config() {
     <label>${t("Proyecto principal (palabras, separadas por coma)")}<input value=${proy} onInput=${(e) => setProy(e.target.value)} />
       <span class="small muted">${t("Cuentan las horas de cualquier proyecto cuyo nombre contenga alguna de estas palabras (DDC = COX DDC MS, DDC, DDC Soporte). Lo demás sale como proyecto adicional y no cuenta.")}</span></label>
     <div class="row">
-      <label>${t("Horas por día")}<input type="number" min="1" max="12" step="0.5" value=${horas} onInput=${(e) => setHoras(e.target.value)} /></label>
+      <label>${t("Horas por día en Bamboo")}<input type="number" min="1" max="12" step="0.5" value=${horas} onInput=${(e) => setHoras(e.target.value)} /></label>
       <label>${t("Hora límite del lunes")}<input type="number" min="0" max="23" value=${limite} onInput=${(e) => setLimite(e.target.value)} /></label>
     </div>
     <p class="small muted">${t("Sin margen: el registro tiene que ser exactamente las horas del día; más o menos genera alerta.")}</p>
+    <div class="row"><label>${t("Horas efectivas por día (capacidad)")}<input type="number" min="1" max="12" step="0.1" value=${efectivas} onInput=${(e) => setEfectivas(e.target.value)} /></label></div>
+    <p class="small muted">${t("Con estas horas se calcula la capacidad en Rendimiento, en el 1:1 y en las reuniones grupales: días hábiles, menos feriados y PTO, por estas horas. No cambia lo que se registra en Bamboo.")}</p>
     <div class="row end"><button class="primary">${t("Guardar")}</button></div>
   </form>`;
 }
