@@ -11,6 +11,7 @@
 //    prep           (admin / lead) → prepara la próxima reunión con alguien
 //                   Cambio 48: 1:1 como team coach (ventana desde el último 1:1, foto del mes sin IA,
 //                   fuentes citadas y validadas, salida corta)
+//                   Cambio 59: suma los tips compartidos y los pedidos del cliente atendidos a "lo que hizo bien"
 //    prep_grupal    (admin / lead de ese grupo) → Cambio 56: prepara la reunión de un grupo; Leads sync y Team meeting, solo admin
 //    ideas          (admin)  → nuevas ideas / métodos para una persona
 //    idea_solutions (todos)  → soluciones para un problema/idea del banco
@@ -862,6 +863,36 @@ async function bugsQa(admin: DB, tcPid: string, desde: string) {
 
 const fCorta = (d: string) => d?.slice(0, 10);
 
+// Cambio 59: tips aprobados y pedidos del cliente atendidos desde una fecha (día de Bolivia). Sin el SQL 42, nada.
+async function reconocimientos(db: DB, ids: string[], desde: string) {
+  const vacio = { tips: [] as { person_id: string; fecha: string; titulo: string }[], pedidos: [] as { person_id: string; fecha: string; n: number; detalle: string }[] };
+  if (!ids.length) return vacio;
+  try {
+    const [tips, pedidos, { data: grupos }] = await Promise.all([
+      todas(() => db.from("tips").select("id,person_id,titulo,aprobado_at").eq("estado", "aprobado").in("person_id", ids).gte("aprobado_at", desde + "T04:00:00Z").order("aprobado_at").order("id")),
+      todas(() => db.from("pedidos").select("id,person_id,fecha,grupo").in("person_id", ids).gte("fecha", desde).order("fecha").order("id")),
+      db.from("pedidos_grupos").select("id,nombre").order("id"),
+    ]);
+    return {
+      tips: tips.map((x) => ({ person_id: x.person_id, fecha: new Date(Date.parse(x.aprobado_at) - 4 * 3600000).toISOString().slice(0, 10), titulo: x.titulo })),
+      pedidos: ids.map((id) => ({ id, xs: pedidos.filter((x) => x.person_id === id) })).filter((x) => x.xs.length).map(({ id, xs }) => ({ person_id: id, fecha: xs[xs.length - 1].fecha, n: xs.length,
+        detalle: (grupos ?? []).map((g: any) => [g.nombre, xs.filter((x) => x.grupo === g.id).length]).filter(([, n]: any) => n).map(([g, n]: any) => `${n} ${g}`).join(", ") })),
+    };
+  } catch (_) { return vacio; }
+}
+/** Los tips (P) y los pedidos (C) salen siempre en "bien": si la IA no los puso, los agrega el servidor. "otros" = tope de los demás puntos. */
+function conLogros(bien: any[], fuentes: Record<string, { txt: string }>, otros: number): any[] {
+  const es = (x: any, l: string) => x.fuentes.some((f: string) => f.startsWith(l));
+  const out = [...bien.filter((x) => !es(x, "P") && !es(x, "C")).slice(0, otros), ...bien.filter((x) => es(x, "P") || es(x, "C"))];
+  for (const l of ["P", "C"]) {
+    const ids = Object.keys(fuentes).filter((f) => f.startsWith(l));
+    if (!ids.length || out.some((x) => es(x, l))) continue;
+    const txts = ids.map((f) => fuentes[f].txt.replace(/^[^:]*: /, ""));
+    out.push({ texto: l === "P" ? `Shared ${ids.length === 1 ? "a tip" : ids.length + " tips"} with the team: ${txts.join("; ")}` : `Handled client requests: ${txts.join("; ")}`, fuentes: ids });
+  }
+  return out;
+}
+
 async function prep(db: DB, admin: DB, personId: string, who: Who, lang?: string) {
   const { data: p } = await db.from("people").select("*").eq("id", personId).single();
   if (!p) throw new Error("Persona no encontrada o sin acceso.");
@@ -876,13 +907,14 @@ async function prep(db: DB, admin: DB, personId: string, who: Who, lang?: string
   const enVentana = (d: string | null | undefined) => !!d && d.slice(0, 10) >= desde;
 
   // 2) Datos (con los permisos de quien pide; la foto y QA con la clave de servicio, solo de esta persona)
-  const [foto, incR, insR, actR, marcas, bugs] = await Promise.all([
+  const [foto, incR, insR, actR, marcas, bugs, logros] = await Promise.all([
     fotoMes(admin, p, hoy).catch((e) => ({ error: String(e?.message ?? e) })),
     db.from("incidents").select("id,kind,category,severity,occurred_on,note,detail,voided").or(`person_id.eq.${p.id}${p.bamboo_id ? `,bamboo_id.eq.${p.bamboo_id}` : ""}`).gte("occurred_on", antes),
     db.from("insights").select("id,kind,category,body,created_at").eq("person_id", p.id).gte("created_at", antes),
     db.from("actions").select("id,body,status,due_date,done_at,meeting_id,created_at").eq("person_id", p.id),
     db.from("temas_recurrentes").select("tema,categoria,estado,created_at").eq("person_id", p.id).order("created_at", { ascending: false }).limit(20).then((r: any) => r, () => ({ data: [] })),
     bugsQa(admin, p.id, antes).catch(() => [] as any[]),
+    reconocimientos(db, [p.id], desde),
   ]);
   const inc = (incR.data ?? []).filter((x: any) => !x.voided);
   const ins = insR.data ?? [];
@@ -938,6 +970,11 @@ async function prep(db: DB, admin: DB, personId: string, who: Who, lang?: string
   let nq = 0;
   for (const [c, xs] of porCat) if (xs.length >= 2) add("Q", ++nq, "qa", xs[xs.length - 1].dia, `Patrón de QA: ${xs.length} errores "${c}" (${xs.map((x) => fCorta(x.dia)).join(", ")})${xs.some((x) => x.critico) ? `; de ellos ${xs.filter((x) => x.critico).length} Critical` : ""}`);
 
+  // Cambio 59: tips aprobados (P) y pedidos del cliente atendidos (C, en una sola línea). Solo suman: no tener no se menciona.
+  logros.tips.slice(-5).forEach((x, i) => add("P", i + 1, "tip", x.fecha, `Tip compartido con el equipo: ${x.titulo}`));
+  const atendidos = logros.pedidos[0];
+  if (atendidos) add("C", 1, "pedido_cliente", atendidos.fecha, `Pedidos del cliente atendidos: ${atendidos.n} (${atendidos.detalle})`);
+
   // Reworks en alza (atención o en riesgo contra su promedio): fuente H para "Lo que debe mejorar"
   const fotoOk = !("error" in foto);
   const rwM = fotoOk ? (foto as any).metricas.find((m: Metrica) => m.clave === "rework_pct") : null;
@@ -962,7 +999,7 @@ async function prep(db: DB, admin: DB, personId: string, who: Who, lang?: string
     input_schema: {
       type: "object",
       properties: {
-        bien: { type: "array", maxItems: 3, description: "2 o 3 cosas concretas que hizo bien en el período, para reconocerlas. Solo de kudos (K), notas positivas (N) o tareas cerradas (T).",
+        bien: { type: "array", maxItems: 5, description: "2 o 3 cosas concretas que hizo bien en el período, para reconocerlas. Solo de kudos (K), notas positivas (N) o tareas cerradas (T). Además, si hay tips compartidos (P), un punto con todos; y si hay pedidos del cliente atendidos (C), otro.",
           items: item({ texto: { type: "string", description: "Máximo 20 palabras, concreto (qué y cuándo)" } }, ["texto"]) },
         mejorar: { type: "array", maxItems: 3, description: "2 o 3 cosas a mejorar del período. De incidencias (I), notas (N), patrones de QA (Q), tareas vencidas (V) o reworks (H). Si hay una fuente H, va siempre aquí.",
           items: item({ texto: { type: "string", description: "Máximo 20 palabras: qué pasó" }, accion: { type: "string", description: "Máximo 15 palabras: qué acordar" } }, ["texto", "accion"]) },
@@ -1001,14 +1038,15 @@ REGLAS:
 
   // 6) Validación: fuentes válidas, sin repetir entre secciones, y topes
   const usadas = new Set<string>();
-  const permitido = { bien: /^[KNT]\d+$/, mejorar: /^[INQVH]\d+$/, recurrentes: /^R\d+$/ } as const;
-  const limpiar = (xs: any, sec: keyof typeof permitido) => (Array.isArray(xs) ? xs : []).map((x: any) => {
+  const permitido = { bien: /^[KNTPC]\d+$/, mejorar: /^[INQVH]\d+$/, recurrentes: /^R\d+$/ } as const;
+  const limpiar = (xs: any, sec: keyof typeof permitido, max = 3) => (Array.isArray(xs) ? xs : []).map((x: any) => {
     const fs = (Array.isArray(x?.fuentes) ? x.fuentes : []).map(String).filter((f: string) => permitido[sec].test(f) && fuentes[f] && !usadas.has(f));
     if (!fs.length) return null;
     fs.forEach((f: string) => usadas.add(f));
     return { ...x, fuentes: fs };
-  }).filter(Boolean).slice(0, 3);
-  const bien = limpiar(out.bien, "bien"), mejorar = limpiar(out.mejorar, "mejorar");
+  }).filter(Boolean).slice(0, max);
+  const bien = conLogros(limpiar(out.bien, "bien", 5), fuentes, 3), mejorar = limpiar(out.mejorar, "mejorar");
+  bien.forEach((x: any) => x.fuentes.forEach((f: string) => usadas.add(f)));
   // Los reworks en alza salen siempre en "mejorar" (si la IA no los puso, los agrega el servidor)
   if (fuentes.H1 && !usadas.has("H1")) {
     mejorar.unshift({ texto: `Rework went up: ${rwM.valor}% of their hours this month (own average ${rwM.propio}%).`, accion: "Review the rework cases together to find the common cause.", fuentes: ["H1"] });
@@ -1114,7 +1152,7 @@ async function prepGrupal(db: DB, admin: DB, tipo: TipoGrupal, groupId: string |
   const v = { hasta: base.corte, desde: sumarDias(base.corte, -13), antes_hasta: sumarDias(base.corte, -14), antes_desde: sumarDias(base.corte, -27) };
   const desdeQa = desde < v.desde ? desde : v.desde;   // si la última carga es vieja, el período de QA la sigue
   const pf = (admin as any).schema("perf");
-  const [rA, rB, inc, acts, prefs, prox, asig, sync, marcas, temas, bugs] = await Promise.all([
+  const [rA, rB, inc, acts, prefs, prox, asig, sync, marcas, temas, bugs, logros] = await Promise.all([
     leer(pf.rpc("resumen_rango", { p_desde: v.desde, p_hasta: v.hasta })),
     leer(pf.rpc("resumen_rango", { p_desde: v.antes_desde, p_hasta: v.antes_hasta })),
     todas(() => admin.from("incidents").select("id,person_id,kind,category,severity,occurred_on,note").eq("voided", false).in("person_id", ids).gte("occurred_on", antesDe).order("occurred_on").order("id")),
@@ -1126,6 +1164,7 @@ async function prepGrupal(db: DB, admin: DB, tipo: TipoGrupal, groupId: string |
     leer(admin.from("prep_grupal_marcas").select("seccion,texto,util").eq("created_by", who.userId).order("created_at", { ascending: false }).limit(60)),
     leer((groupId ? admin.from("temas_grupo").select("categoria,estado,created_at").eq("tipo", tipo).eq("group_id", groupId) : admin.from("temas_grupo").select("categoria,estado,created_at").eq("tipo", tipo)).order("created_at", { ascending: false }).limit(100)),
     bugsQaDe(admin, ids.map((id) => ({ id, perf: base.perfDe.get(id) })).filter((x) => x.perf) as { id: string; perf: string }[], antesDe < desdeQa ? antesDe : desdeQa),
+    reconocimientos(admin, ids, desde),
   ]);
   const mapa = (xs: any[]) => new Map(xs.map((x) => [x.person_id, x]));
   const ahora = mapa(rA), antes = mapa(rB);
@@ -1196,13 +1235,18 @@ async function prepGrupal(db: DB, admin: DB, tipo: TipoGrupal, groupId: string |
   const fuentes: Record<string, Fuente> = {}, lineas: string[] = [];
   const add = (id: string, f: Fuente, linea = f.txt) => { fuentes[id] = f; lineas.push(`${id} [${f.fecha}] ${linea}`); };
 
-  // 7a) Reconocimiento. Para sumar "Tips compartidos" o "Pedidos del cliente atendidos": agregar sus filas a "reconocer"
-  //     con tipo "tip" o "pedido_cliente" (la pantalla ya sabe mostrarlos). Todo lo demás sigue igual.
+  // 7a) Reconocimiento: kudos (K) y, desde el Cambio 59, tips compartidos (P) y pedidos del cliente atendidos (C, una sola línea)
   const enPrivado = new Set(prefs.filter((x) => (x.estilos ?? []).includes("Reconocimiento en privado") && !(x.estilos ?? []).includes("Reconocimiento en público")).map((x) => x.person_id));
   const reconocer: { tipo: "kudo" | "tip" | "pedido_cliente"; person_id: string; fecha: string; txt: string }[] =
     inc.filter((x) => x.kind === "kudos" && x.occurred_on >= desde).map((x) => ({ tipo: "kudo", person_id: x.person_id, fecha: x.occurred_on, txt: `${x.category}${x.note ? ": " + x.note : ""}` }));
+  reconocer.push(...logros.tips.map((x) => ({ tipo: "tip" as const, person_id: x.person_id, fecha: x.fecha, txt: `Shared a tip: ${x.titulo}` })),
+    ...logros.pedidos.map((x) => ({ tipo: "pedido_cliente" as const, person_id: x.person_id, fecha: x.fecha, txt: `Handled ${x.n} client request${x.n === 1 ? "" : "s"} (${x.detalle})` })));
   for (const x of reconocer.filter((x) => enPrivado.has(x.person_id))) lider.push({ person_id: x.person_id, clase: "kudo", datos: { nombre: nombre(x.person_id), fecha: x.fecha, texto: x.txt } });
-  reconocer.filter((x) => !enPrivado.has(x.person_id)).slice(-20).forEach((x, i) => add("K" + (i + 1), { tipo: x.tipo, fecha: x.fecha, txt: `${nombre(x.person_id)} · ${x.txt}` }));
+  const enPublico = reconocer.filter((x) => !enPrivado.has(x.person_id));
+  enPublico.filter((x) => x.tipo === "kudo").slice(-20).forEach((x, i) => add("K" + (i + 1), { tipo: x.tipo, fecha: x.fecha, txt: `${nombre(x.person_id)} · ${x.txt}` }));
+  enPublico.filter((x) => x.tipo === "tip").slice(-5).forEach((x, i) => add("P" + (i + 1), { tipo: "tip", fecha: x.fecha, txt: `Tip: ${nombre(x.person_id)}, "${x.txt.replace("Shared a tip: ", "")}"` }));
+  const atendieron = logros.pedidos.filter((x) => !enPrivado.has(x.person_id)).sort((a, b) => b.n - a.n);
+  if (atendieron.length) add("C1", { tipo: "pedido_cliente", fecha: atendieron.map((x) => x.fecha).sort().at(-1)!, txt: `Client requests: ${atendieron.slice(0, 5).map((x) => `${nombre(x.person_id)} (${x.n})`).join(", ")}${atendieron.length > 5 ? ` and ${atendieron.length - 5} more` : ""}` });
   tareas.cerradas.filter((a) => a.equipo).slice(0, 5).forEach((a, i) => add("T" + (i + 1), { tipo: "tarea", fecha: a.done_at ?? hoy, txt: `Team task closed: ${a.body}` }));
   const NOMBRE_M: Record<string, string> = { casos_dia: "Cases per person per day", capacidad: "Capacity (%)", qa_bugs: "QA bugs (%)", rework_pct: "Rework (% of hours)" };
   let nM = 0, nH = 0;
@@ -1267,7 +1311,7 @@ async function prepGrupal(db: DB, admin: DB, tipo: TipoGrupal, groupId: string |
   const tool = {
     name: "preparar_grupal", description: "Preparación corta de una reunión de grupo, solo con los datos dados.",
     input_schema: { type: "object", properties: {
-      bien: { type: "array", maxItems: 4, description: "Logros para reconocer en público. SOLO de K, T o M.", items: item({ texto: { type: "string", description: "Máximo 20 palabras, concreto. En los kudos, con el nombre de la persona." } }, ["texto"]) },
+      bien: { type: "array", maxItems: 6, description: "Logros para reconocer en público. SOLO de K, T, M, P (tips compartidos: un punto con todos) o C (pedidos del cliente atendidos: un punto).", items: item({ texto: { type: "string", description: "Máximo 20 palabras, concreto. En los kudos, tips y pedidos, con el nombre de la persona." } }, ["texto"]) },
       mejorar: { type: "array", maxItems: 3, description: "Patrones del grupo a mejorar. SOLO de Q, D, I, H o V. Sin nombres.", items: item({ texto: { type: "string", description: "Máximo 20 palabras: qué se repite" }, accion: { type: "string", description: "Máximo 15 palabras: qué acordar como grupo" } }, ["texto", "accion"]) },
       agenda: { type: "array", maxItems: 3, description: "2 o 3 temas para conversar o decidir en la reunión. Sin nombres.", items: item({ tema: { type: "string", description: "Máximo 14 palabras, empieza con un verbo" } }, ["tema"]) },
     }, required: ["bien", "mejorar", "agenda"] },
@@ -1295,7 +1339,7 @@ REGLAS:
 
   // 10) Validación: fuentes válidas, sin repetir, sin nombres donde no van
   const usadas = new Set<string>(), citadas = new Set<string>();
-  const permitido = { bien: /^[KTM]\d+$/, mejorar: /^[QDIHV]\d+$/, agenda: /^[A-Z]\d+$/ } as const;
+  const permitido = { bien: /^[KTMPC]\d+$/, mejorar: /^[QDIHV]\d+$/, agenda: /^[A-Z]\d+$/ } as const;
   const nombres = personas.flatMap(clavesDe);
   const nombra = (x: string) => { const n = normTx(x); return nombres.some((w) => n.includes(` ${w} `)); };
   const txt = (x: unknown, n: number) => String(x ?? "").trim().slice(0, n);
@@ -1306,7 +1350,7 @@ REGLAS:
     if (sec !== "agenda") fs.forEach((f) => usadas.add(f));
     return { clave: (sec + ":" + fs.join("+")).slice(0, 40), texto, ...(accion ? { accion } : {}), fuentes: fs };
   }).filter(Boolean).slice(0, max) as any[];
-  result.bien = limpiar(out.bien, "bien", 4);
+  result.bien = conLogros(limpiar(out.bien, "bien", 6), fuentes, 4).map((x: any) => ({ ...x, clave: x.clave ?? ("bien:" + x.fuentes.join("+")).slice(0, 40) }));
   result.mejorar = limpiar(out.mejorar, "mejorar", 3);
   // Lo que se repite sale siempre (si la IA no lo puso, lo agrega el código), como los reworks en alza del 1:1
   for (const [f, x] of Object.entries(fuentes)) if (x.repite && !usadas.has(f) && result.mejorar.length < 3) {

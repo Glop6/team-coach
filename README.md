@@ -57,6 +57,7 @@ Este repo es público: aquí no van nombres, correos ni datos del equipo. Esos d
    | `38_feedback.sql` (después del 37 y antes de publicar la app) | 55 · "Enviar feedback" y encuesta de la primera semana | pendiente |
    | `40_coverage.sql` (después del 39 y antes de publicar `bamboo-sync` y la app) | 57 · coverage, calendario del equipo, lead de la semana y "Mi equipo" | pendiente |
    | `41_areas.sql` (después del 40 y antes de publicar la app) | 58 · tabla de áreas y prioridades de cada persona | pendiente |
+   | `42_tips_pedidos.sql` (después del 41 y antes de publicar `coach` y la app; si se repite el 37, el 40 o el 41, hay que repetir este) | 59 · Tips & Tricks y Request Log | pendiente |
 
 3. **Exponer el esquema `perf`** en la API (Settings → API → Exposed schemas).
 4. **Cargar los datos del dashboard** en `perf`: `supabase/carga/LEEME.md`. Los ajustes con nombres del equipo (`app_settings.team_config`) están en un SQL privado.
@@ -77,6 +78,12 @@ Un SQL nuevo lleva el siguiente número libre y empieza con un encabezado que di
 - De la pantalla se guarda solo el nombre, nunca el id de la persona o la reunión. Los textos no pasan por la traducción con IA.
 - La encuesta sale 7 días después de que la persona abre por primera vez la app instalada, una sola vez. Al admin no le sale.
 - La versión (por ejemplo `55-a1b2c3`) la pone `npm run build`: el número de cambio más alto en `src/` y la huella de lo compilado.
+
+## Tips & Tricks y Request Log (Cambio 59)
+
+- Los nombres reales de los grupos del cliente y quién registra pedidos se ponen en la app (*Request Log → Ajustes*) y viven solo en la base.
+- El Sheet se importa con vista previa: columnas `Date | Group | Request (short) | Taken by | Logged by`. Cada importación se puede deshacer.
+- En el resumen aparecen las personas activas de LP y Site Services (*Coverage → Capacidad*) y cualquiera que ya tenga pedidos.
 
 ## Respaldos y exportaciones
 

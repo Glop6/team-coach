@@ -24,7 +24,7 @@ const TIPOS = { falla: "Algo no funciona", idea: "Idea", aviso: "Aviso molesto",
 const ESTADOS = { nuevo: "Nuevo", en_revision: "En revisión", resuelto: "Resuelto", descartado: "Descartado" };
 const PANTALLAS = { atajo: "Atajo del ícono", equipo: "Equipo", persona: "Persona", mi: "Mi espacio", horas: "Horas", incidencias: "Incidencias y kudos", reuniones: "Reuniones",
   reunion: "Reunión", nueva: "Nueva reunión", revisar: "Revisar y aplicar", preparar: "Preparar 1:1", "preparar-grupo": "Preparar reunión grupal", pendientes: "Pendientes", ideas: "Banco de ideas", validar: "Por revisar",
-  accesos: "Accesos", reglas: "Reglas", desarrollo: "Mi desarrollo", notas: "Notas de mi líder", rendimiento: "Rendimiento", "rendimiento-grupo": "Rendimiento", "rendimiento-persona": "Rendimiento", feedback: "Feedback" };
+  accesos: "Accesos", reglas: "Reglas", desarrollo: "Mi desarrollo", notas: "Notas de mi líder", rendimiento: "Rendimiento", "rendimiento-grupo": "Rendimiento", "rendimiento-persona": "Rendimiento", feedback: "Feedback", tips: "Tips & Tricks", pedidos: "Request Log" };
 const pantallaTxt = (p) => (Object.hasOwn(PANTALLAS, p) ? t(PANTALLAS[p]) : p);
 const AVISOS = { asignacion: "Asignación nueva", uno_a_uno: "1:1 en 15 minutos", tarea_hoy: "Tareas que vencen hoy", incidencia: "Incidencia nueva", kudos: "Kudos",
   asig_confirmada: "Asignación confirmada", tarea_semana: "Tareas que vencen esta semana", resumen: "Resumen de la mañana (8:30)", ninguno: "Ninguno" };

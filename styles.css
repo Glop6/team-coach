@@ -1250,3 +1250,16 @@ p > .cv-fer { margin-left: 0; }
 .cv-bajos li { justify-content: flex-start; align-items: baseline; flex-wrap: nowrap; } .cv-bajos .cv-capdet { flex: 1; min-width: 0; } .cv-bajos li > button { min-width: 6em; text-align: left; } .cv-bajos .cv-capdet li { border: 0; display: block; }
 .cvc-res { display: grid; }
 @media (max-width: 760px) { .cv-bajos li { flex-wrap: wrap; } .ar-celda { grid-template-columns: 1fr; } }
+
+/* Cambio 59: Tips & Tricks y Request Log */
+.tp-tip { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.9rem 1.1rem; margin-bottom: 0.8rem; }
+.tp-tip.pendiente { border-color: var(--gold); } .tp-tip.devuelto { border-color: var(--late); }
+.tp-tip h3 { margin: 0; color: var(--ink); font-size: 1.08rem; overflow-wrap: anywhere; } .tp-tip p { margin: 0.45rem 0; overflow-wrap: anywhere; } .tp-como { white-space: pre-line; }
+.tp-codigo { position: relative; } .tp-codigo pre { margin: 0.5rem 0; padding: 0.7rem 5.5rem 0.7rem 0.8rem; background: var(--surface-2); border-radius: var(--radius-sm); overflow-x: auto; max-height: 260px; font-size: 0.84rem; }
+.tp-codigo button { position: absolute; top: 0.35rem; right: 0.4rem; padding: 0.2rem 0.7rem; font-size: 0.82rem; } .tp-mono { font-family: ui-monospace, Menlo, monospace; font-size: 0.86rem; }
+.tp-acc { align-items: center; gap: 0.5rem; } .tp-acc .on { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
+.tp-tags { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 1rem; } .tp-filtros { align-items: center; } .tp-filtros input[type="search"] { flex: 1 1 220px; width: auto; }
+.tp-revisar, .tp-mios { margin-bottom: 1.6rem; } .tp-faltan { margin-top: 0.6rem; } .tp-faltan summary { cursor: pointer; }
+.rl .filters { align-items: center; } .rl .n { text-align: right; font-variant-numeric: tabular-nums; } .rl .nowrap { white-space: nowrap; }
+.rl-tabla tr.rl-cero td { background: var(--hb-warn-bg); } .rl-tabla tr.rl-cero td:last-child { color: var(--hb-warn); }
+.rl-previa { max-height: 50vh; overflow: auto; } .rl-previa input[type="date"] { width: auto; }
