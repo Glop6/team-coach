@@ -62,7 +62,7 @@ self.addEventListener("push", (e) => {
   let d = {};
   try { d = e.data.json(); } catch (_) {}
   const tx = TXT[d.lang] ?? TXT.en;
-  const alta = ["asignacion", "uno_a_uno", "prueba"].includes(d.tipo);
+  const alta = ["asignacion", "uno_a_uno", "coverage", "prueba"].includes(d.tipo);
   const opciones = {
     body: tx[d.tipo] ?? "", icon: BASE + "icons/icon-192.png", badge: BASE + "icons/badge-96.png",
     tag: d.id ?? "team-coach", silent: !alta, requireInteraction: d.tipo === "asignacion", data: d,

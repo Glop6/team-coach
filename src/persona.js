@@ -11,6 +11,7 @@ import htm from "htm";
 import { useApp, t, getLang, srv, Tx, TxCat, txAhora, Empty, fmtDate, today, firstName, Avatar, ActionTable, NoteItem, MEETING_KIND, OPEN, isOverdue } from "./app.js";
 import { BambooPersonBlock } from "./bamboo.js";
 import { IncidentRow, esMia, nuevas, vistoDesde, SevPill, esKudos, KudosPill } from "./incidencias.js";
+import { InicioCoverage, MiEquipo } from "./coverage.js";
 import { MisAsignaciones } from "./asignaciones.js";
 
 const html = htm.bind(h);
@@ -68,7 +69,9 @@ export function MiEspacio() {
       <a href="#/reuniones" class="pulse-item"><strong>${reus.length}</strong> ${reus.length === 1 ? t("reunión") : t("reuniones")}</a>
     </div>
 
+    <${InicioCoverage} />
     <${MisAsignaciones} />
+    <${MiEquipo} person=${p} />
 
     <${BambooPersonBlock} person=${p} />
 

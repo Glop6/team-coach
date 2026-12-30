@@ -15,6 +15,8 @@ import { NovedadesPanel, FichaBamboo, campanaNovedades } from "./novedades.js";
 import { iniciarApp, Franjas, SinConexion, InstalarModal, ponerAtajos, ponerNumero } from "./instalar.js";
 import { AvisosModal, InvitarAvisos, LanzarAvisos, avisosAbiertos, renovarAvisos } from "./avisos.js";
 import { FeedbackBtn, FeedbackModal, FeedbackView, EncuestaModal, campanaFeedback, feedbackNuevos, hayFeedback, usarPantalla, usarEncuesta } from "./feedback.js";
+import { CoverageView, InicioCoverage, MiEquipo } from "./coverage.js";
+import { ClienteView } from "./coverage_cliente.js";
 import { UnoAUnoBtn, generarPrep, faltaPrepHoy, prepararHoy } from "./unoauno.js";
 
 const html = htm.bind(h);
@@ -387,6 +389,7 @@ function TeamView() {
       <a href="#/ideas" class="pulse-item"><strong>${data.ideas.filter((i) => i.status !== "resuelta" && i.status !== "descartada").length}</strong> ${t("ideas abiertas")}</a>
     </div>
 
+    <${InicioCoverage} />
     <${AsigPanel} />
     <${NovedadesPanel} />
 
@@ -1017,6 +1020,7 @@ function PersonView({ id }) {
       <span><strong>${trend}</strong> <span class="muted small">${t("en los últimos 60 días: {u} avances o fortalezas, {d} temas a mejorar", { u: s.up, d: s.down })}</span></span>
     </div>
 
+    <${MiEquipo} person=${p} key=${"eq" + p.id} />
     <${BambooPersonBlock} person=${p} />
     <${IncidenciasPersona} person=${p} />
     <${AsigPersona} person=${p} />
@@ -2307,6 +2311,10 @@ function Shell({ api, session, onLang }) {
     setBamboo(await api.loadBamboo({ admin: meRole === "admin", member: meRole === "member" }));
   }, [meRole]);
   useEffect(() => { if (data) reloadBamboo(); }, [!!data, meRole]);
+  // Cambio 57: coverage. Se vuelve a pedir con cada recarga de datos (también cuando la base avisa que hay algo nuevo).
+  const [cov, setCov] = useState(null);
+  const reloadCov = useCallback(async () => setCov(api.loadCoverage ? await api.loadCoverage() : { available: false, error: "demo" }), []);
+  useEffect(() => { if (data) reloadCov(); }, [data]);
   // Cambio 28: rendimiento (perf). Se carga aparte; sin el SQL 19/20 la sección no aparece.
   const [perf, setPerf] = useState(null);
   useEffect(() => {
@@ -2376,14 +2384,16 @@ function Shell({ api, session, onLang }) {
     api.markSeen(kind).catch(() => {});
   };
   setTxApi(api);
-  const ctx = { api, data, reload, idx, me: profile, isAdmin, isMember, session, reviewsPending, bamboo, reloadBamboo, perf, seen: seenRows, markSeen, alCompletar: setHecha, fotoDe };
+  const ctx = { api, data, reload, idx, me: profile, isAdmin, isMember, session, reviewsPending, bamboo, reloadBamboo, cov, reloadCov, perf, seen: seenRows, markSeen, alCompletar: setHecha, fotoDe };
   const conRendimiento = hayRendimiento(ctx);
   const conFeedback = hayFeedback(ctx);
   const incNuevas = data.incidents_error ? 0 : nuevas(ctx).length;
   const setLang = async (l) => { onLang(l); try { await api.rpc("set_lang", { l }); } catch (_) {} };
 
   let page;
-  if (isMember) {
+  if (route.page === "coverage") page = html`<${CoverageView} id=${route.id} />`;   // Cambio 57: igual para todos los roles
+  else if (route.page === "coverage-cliente") page = html`<${ClienteView} id=${route.id} key=${route.id} />`;
+  else if (isMember) {
     // Cambio 20b: la persona del equipo navega solo por lo suyo
     page = { horas: html`<${MisHoras} />`, incidencias: html`<${MisIncidencias} />`, reuniones: html`<${MisReuniones} />`,
       pendientes: html`<${MisPendientes} />`, desarrollo: html`<${MiDesarrollo} />`, notas: html`<${MisNotas} />`,
@@ -2419,10 +2429,11 @@ function Shell({ api, session, onLang }) {
     : route.page === "nuevo-kudo" && !isMember ? html`<${IncidentForm} tipo="kudos" onClose=${cerrarEn("#/incidencias")} />`
     : ["nuevo-feedback", "mis-envios"].includes(route.page) && conFeedback ? html`<${FeedbackModal} key=${route.page} pantalla=${pantalla} verMios=${route.page === "mis-envios"} onClose=${cerrarEn(isMember ? "#/mi" : "#/equipo")} />` : null;
   if (route.page === "asignar" && !puedeAsignar(ctx)) page = null;
-  const nav = isMember ? [["mi", t("Mi espacio"), null], ["horas", t("Mis horas"), null], ["incidencias", t("Incidencias y kudos"), incNuevas || null],
+  const nav = isMember ? [["mi", t("Mi espacio"), null], ["coverage", "Coverage", null], ["horas", t("Mis horas"), null], ["incidencias", t("Incidencias y kudos"), incNuevas || null],
     ["reuniones", t("Mis reuniones"), null], ["pendientes", t("Mis pendientes"), lateCount || null], ["desarrollo", t("Mi desarrollo"), null], ["notas", t("Notas de mi líder"), null],
     ...(conRendimiento ? [["rendimiento", t("Mi rendimiento"), null]] : [])] : [
     ["equipo", t("Equipo"), null],
+    ["coverage", "Coverage", null],
     ["horas", t("Horas"), null],
     ...(conRendimiento ? [["rendimiento", t("Rendimiento"), null]] : []),
     ["incidencias", t("Incidencias y kudos"), incNuevas || null],
@@ -2431,7 +2442,7 @@ function Shell({ api, session, onLang }) {
     ["ideas", t("Banco de ideas"), null],
     ...(isAdmin ? [["validar", t("Por revisar"), toReview || null], ["accesos", t("Accesos"), null], ["reglas", t("Reglas"), null], ...(conFeedback ? [["feedback", "Feedback", feedbackNuevos(ctx) || null]] : [])] : [["reglas", t("Feriados"), null]]),
   ];
-  const active = isMember ? (["horas", "incidencias", "reuniones", "pendientes", "desarrollo", "notas", "rendimiento"].includes(route.page) ? route.page : "mi") : { persona: "equipo", reunion: "reuniones", revisar: "reuniones", preparar: "equipo", "preparar-grupo": ["leads", "equipo"].includes(route.id) ? "reuniones" : "equipo", "rendimiento-grupo": "rendimiento", "rendimiento-persona": "rendimiento", "nueva-idea": "ideas", "nuevo-kudo": "incidencias", asignar: "equipo", asignacion: "equipo", "nuevo-feedback": "equipo", "mis-envios": "equipo" }[route.page] ?? route.page;
+  const active = route.page.startsWith("coverage") ? "coverage" : isMember ? (["horas", "incidencias", "reuniones", "pendientes", "desarrollo", "notas", "rendimiento"].includes(route.page) ? route.page : "mi") : { persona: "equipo", reunion: "reuniones", revisar: "reuniones", preparar: "equipo", "preparar-grupo": ["leads", "equipo"].includes(route.id) ? "reuniones" : "equipo", "rendimiento-grupo": "rendimiento", "rendimiento-persona": "rendimiento", "nueva-idea": "ideas", "nuevo-kudo": "incidencias", asignar: "equipo", asignacion: "equipo", "nuevo-feedback": "equipo", "mis-envios": "equipo" }[route.page] ?? route.page;
 
   return html`<${Ctx.Provider} value=${ctx}>
     <div class="shell">
