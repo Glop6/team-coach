@@ -251,19 +251,18 @@ export function createApi() {
       const desde = mes(-3).toISOString().slice(0, 10), hasta = new Date(mes(4) - 86400000).toISOString().slice(0, 10);
       const todo = async (q) => { const out = []; for (let i = 0; ; i += 1000) { const x = check(await q().range(i, i + 999)) ?? []; out.push(...x); if (x.length < 1000) return out; } };
       try {
-        const [gente, dias, turnos, dailies, proyectos, fuera, feriados, dailiesPto, cfg, puede] = await Promise.all([
+        const [gente, dias, turnos, dailies, fuera, feriados, dailiesPto, cfg, puede] = await Promise.all([
           this.rpc("coverage_gente"),
           todo(() => sb.from("coverage_dias").select("day,motivo").gte("day", desde).order("day")),
           todo(() => sb.from("coverage_turnos").select("*").gte("day", desde).order("day").order("person_id")),
           todo(() => sb.from("dailies_lead").select("*").gte("semana", desde).order("semana").order("daily")),
-          todo(() => sb.from("persona_proyecto").select("*").order("person_id")),
           this.rpcTodo("coverage_fuera", { p_desde: desde, p_hasta: hasta }),
           this.rpcTodo("coverage_feriados", { p_desde: desde, p_hasta: hasta }),
           this.rpc("dailies_con_pto"),
           sb.from("app_config").select("value").eq("key", "coverage").maybeSingle().then(check),
           this.rpc("can_assign"),
         ]);
-        const out = { available: true, desde, hasta, gente: gente ?? [], dias, turnos, dailies, proyectos, fuera, feriados, dailiesPto: dailiesPto ?? [], umbral: cfg?.umbral ?? 80, puede: !!puede, metas: [], cargas: [], cambios: [] };
+        const out = { available: true, desde, hasta, gente: gente ?? [], dias, turnos, dailies, fuera, feriados, dailiesPto: dailiesPto ?? [], umbral: cfg?.umbral ?? 80, puede: !!puede, metas: [], cargas: [], cambios: [] };
         if (puede) [out.metas, out.cargas, out.cambios] = await Promise.all([
           todo(() => sb.from("coverage_metas").select("*").gte("day", desde).order("day")),
           sb.from("coverage_cargas").select("id,at,by_name,file_name,meses,dias,undone_at").order("at", { ascending: false }).limit(12).then(check),

@@ -171,7 +171,7 @@ export function PrepV2({ person, gen, onPrep }) {
         const ult = hist[0];
         return html`<li key=${i}>
           <div class="grow"><strong><${Tx} s=${x.tema} /></strong> <span class="small muted"><${Tx} s=${x.evidencia} /></span>
-            ${ult && html`<div class="small muted">${t("Última marca: {e} · {d} · {p}", { e: t(ult.estado), d: fmtDate(ult.created_at.slice(0, 10)), p: ult.created_by_name ?? "—" })}${hist.length > 1 ? " · " + t("{n} marcas", { n: hist.length }) : ""}</div>`}</div>
+            ${ult && html`<div class="small muted">${t("Última marca: {e} · {d} · {p}", { e: t(ult.estado), d: fmtDate(ult.created_at), p: ult.created_by_name ?? "—" })}${hist.length > 1 ? " · " + t("{n} marcas", { n: hist.length }) : ""}</div>`}</div>
           ${temas !== null && html`<span class="row"><button class="mini" onClick=${() => marcar(x, "resuelto")}>${t("Resuelto")}</button><button class="mini" onClick=${() => marcar(x, "se repite")}>${t("Se repite")}</button></span>`}
         </li>`; })}</ul>` : html`<${SinDatos}>${t("Nada se repite respecto a los meses anteriores.")}<//>`}
     </section>
@@ -221,7 +221,7 @@ export function LiderazgoPersona({ person }) {
   return html`<section class="block pv-lid">
     <div class="row between"><h2>${t("Cómo prefiere que lo lideren")}</h2>${!edit && html`<button class="small-btn" onClick=${abrir}>${perfil.estilos?.length || perfil.nota ? t("Editar") : t("Agregar")}</button>`}</div>
     ${!edit ? (perfil.estilos?.length || perfil.nota ? html`<p>${(perfil.estilos ?? []).map((e) => html`<span class="pill">${t(e)}</span> `)}${perfil.nota && html`<span class="small"> ${perfil.nota}</span>`}</p>
-        <p class="small muted">${t("Actualizado por {p} · {d}", { p: perfil.updated_by_name ?? "—", d: fmtDate(String(perfil.updated_at).slice(0, 10)) })}</p>`
+        <p class="small muted">${t("Actualizado por {p} · {d}", { p: perfil.updated_by_name ?? "—", d: fmtDate(perfil.updated_at) })}</p>`
         : html`<p class="small muted">${t("Todavía no está cargado. Más adelante la preparación de 1:1 lo tendrá en cuenta.")}</p>`)
       : html`<div class="stack">
         <div class="pv-estilos">${ESTILOS.map((e) => html`<label class="check"><input type="checkbox" checked=${sel.includes(e)} onChange=${(ev) => setSel(ev.target.checked ? [...sel, e] : sel.filter((x) => x !== e))} /> ${t(e)}</label>`)}</div>
@@ -230,6 +230,6 @@ export function LiderazgoPersona({ person }) {
       </div>`}
     <p class="small muted">${t("Solo lo ven sus líderes.")}</p>
     ${ultimas.size > 0 && html`<h3 class="mt">${t("Temas recurrentes")}</h3>
-      <ul class="plain">${[...ultimas.values()].map((m) => html`<li><strong>${m.categoria ?? m.tema}</strong> · <span class=${m.estado === "se repite" ? "late-t" : ""}>${t(m.estado)}</span> <span class="small muted">${fmtDate(m.created_at.slice(0, 10))} · ${m.created_by_name ?? "—"}${m.n > 1 ? " · " + t("{n} marcas", { n: m.n }) : ""}</span></li>`)}</ul>`}
+      <ul class="plain">${[...ultimas.values()].map((m) => html`<li><strong>${m.categoria ?? m.tema}</strong> · <span class=${m.estado === "se repite" ? "late-t" : ""}>${t(m.estado)}</span> <span class="small muted">${fmtDate(m.created_at)} · ${m.created_by_name ?? "—"}${m.n > 1 ? " · " + t("{n} marcas", { n: m.n }) : ""}</span></li>`)}</ul>`}
   </section>`;
 }

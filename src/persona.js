@@ -8,14 +8,14 @@
 import { h } from "preact";
 import { useState, useEffect } from "preact/hooks";
 import htm from "htm";
-import { useApp, t, getLang, srv, Tx, TxCat, txAhora, Empty, fmtDate, today, firstName, Avatar, ActionTable, NoteItem, MEETING_KIND, OPEN, isOverdue } from "./app.js";
+import { useApp, t, getLang, srv, Tx, TxCat, txAhora, Empty, fmtDate, diaDe, today, firstName, Avatar, ActionTable, NoteItem, MEETING_KIND, OPEN, isOverdue } from "./app.js";
 import { BambooPersonBlock } from "./bamboo.js";
 import { IncidentRow, esMia, nuevas, vistoDesde, SevPill, esKudos, KudosPill } from "./incidencias.js";
 import { InicioCoverage, MiEquipo } from "./coverage.js";
 import { MisAsignaciones } from "./asignaciones.js";
 
 const html = htm.bind(h);
-const mesDe = (d) => String(d ?? "").slice(0, 7);
+const mesDe = (d) => diaDe(d ?? "").slice(0, 7);
 const MESES_ES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 const MESES_EN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const nombreMes = (ym) => {
@@ -98,7 +98,7 @@ export function MiEspacio() {
       </section>
       <section class="mi-card">
         <div class="row between"><h2>${t("Notas de tu líder")}</h2><${VerTodo} href="#/notas" /></div>
-        ${notas.length ? html`<ul class="mi-mini">${notas.slice(0, 2).map((i) => html`<li key=${i.id}><span class="clamp-3"><${Tx} s=${i.body} /></span><span class="small muted">${fmtDate(String(i.created_at).slice(0, 10))}</span></li>`)}</ul>`
+        ${notas.length ? html`<ul class="mi-mini">${notas.slice(0, 2).map((i) => html`<li key=${i.id}><span class="clamp-3"><${Tx} s=${i.body} /></span><span class="small muted">${fmtDate(i.created_at)}</span></li>`)}</ul>`
           : html`<p class="muted small">${t("Tu líder todavía no compartió notas contigo.")}</p>`}
       </section>
     </div>
@@ -217,7 +217,7 @@ export function MisNotas() {
     <header class="page-head"><div><h1>${t("Notas de mi líder")}</h1>
       <p class="muted">${t("Las notas que tu líder decidió compartir contigo: fortalezas, avances y temas a trabajar.")}</p></div></header>
     ${porMes.length ? porMes.map((b) => html`<section class="block" key=${b.m}><h2 class="small-h">${nombreMes(b.m)}</h2>
-        <ol class="timeline">${b.items.map((i) => html`<li key=${i.id}><div class="tl-date">${fmtDate(String(i.created_at).slice(0, 10))}</div><${NoteItem} i=${i} /></li>`)}</ol></section>`)
+        <ol class="timeline">${b.items.map((i) => html`<li key=${i.id}><div class="tl-date">${fmtDate(i.created_at)}</div><${NoteItem} i=${i} /></li>`)}</ol></section>`)
       : html`<${Empty}>${t("Tu líder todavía no compartió notas contigo.")}<//>`}
   </section>`;
 }

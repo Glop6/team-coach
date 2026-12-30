@@ -7,7 +7,7 @@
 import { h } from "preact";
 import { useState, useMemo } from "preact/hooks";
 import htm from "htm";
-import { useApp, t, toast, Modal, Empty, Busy, PersonLink, getLang, srv, Tx, txAhora } from "./app.js";
+import { useApp, t, toast, Modal, Empty, Busy, PersonLink, getLang, srv, Tx, txAhora, diaDe } from "./app.js";
 import { CargaFeriados } from "./feriados_carga.js";
 
 const html = htm.bind(h);
@@ -907,9 +907,9 @@ function FeriadosEquipo() {
                 <select class="mini" value=${info.region ?? ""} disabled=${!puede(e)} onChange=${(ev) => cambiarCiudad(e, ev.target.value, info)}>
                   ${info.regiones.map((r) => html`<option value=${r}>${r}</option>`)}
                 </select>
-                <div class="small muted">${regDia ? `${mini(regDia.day)} · ` : ""}${info.porDefecto ? t("por defecto") : t("elegida por {p}, {d}", { p: info.eleccion.changed_by_name ?? "—", d: mini(String(info.eleccion.changed_at).slice(0, 10)) })}</div>
+                <div class="small muted">${regDia ? `${mini(regDia.day)} · ` : ""}${info.porDefecto ? t("por defecto") : t("elegida por {p}, {d}", { p: info.eleccion.changed_by_name ?? "—", d: mini(diaDe(info.eleccion.changed_at)) })}</div>
               </td>`}
-              <td>${info.movidas.length ? info.movidas.map((m) => html`<span class="hb-mov" title=${[m.note, t("por {p}, {d}", { p: m.changed_by_name ?? "—", d: mini(String(m.changed_at).slice(0, 10)) })].filter(Boolean).join(" · ")}>
+              <td>${info.movidas.length ? info.movidas.map((m) => html`<span class="hb-mov" title=${[m.note, t("por {p}, {d}", { p: m.changed_by_name ?? "—", d: mini(diaDe(m.changed_at)) })].filter(Boolean).join(" · ")}>
                   ${mini(m.original_day)} → ${mini(m.new_day)}${puede(e) && html`<button class="link small late-t" aria-label=${t("Quitar")} onClick=${() => quitarMovida(m)}>✕</button>`}</span>`) : html`<span class="small muted">—</span>`}</td>
               <td class="right">${puede(e) && pais && html`<button class="small" onClick=${() => setMover(mover === e.bamboo_id ? null : e.bamboo_id)}>${t("Mover un feriado")}</button>`}</td>
             </tr>

@@ -172,7 +172,7 @@ async function personContext(db: DB, personIds: string[], opts: { insights?: num
     const a = (act ?? []).filter((x: any) => x.person_id === p.id);
     if (!i.length && !s.length && !a.length) continue;
     out.push(`## ${p.full_name} (${p.id})`);
-    i.forEach((x: any) => out.push(`- [${x.created_at.slice(0, 10)}] ${x.kind}${x.category ? `/${x.category}` : ""}: ${x.body}`));
+    i.forEach((x: any) => out.push(`- [${diaBo(x.created_at)}] ${x.kind}${x.category ? `/${x.category}` : ""}: ${x.body}`));
     s.forEach((x: any) => {
       const u = (upd ?? []).filter((y: any) => y.suggestion_id === x.id).slice(0, 2)
         .map((y: any) => `${y.outcome ?? ""} ${y.comment ?? ""}`.trim()).filter(Boolean).join(" · ");
@@ -656,6 +656,8 @@ const SOBRIO = `ESTILO DE SALIDA (obligatorio): sobrio y al punto, para que un l
 //  · Pendientes del último 1:1: del código (tareas con meeting_id de esa reunión).
 // =====================================================================
 const DIA_MS = 86400000;
+// Cambio 60: el día en Bolivia de un momento de la base (que está en UTC)
+const diaBo = (ts: string) => new Date(Date.parse(ts) - 4 * 3600000).toISOString().slice(0, 10);
 const hoyBo = () => new Date(Date.now() - 4 * 3600000).toISOString().slice(0, 10);
 const sumarDias = (d: string, n: number) => new Date(Date.parse(d + "T12:00:00Z") + n * DIA_MS).toISOString().slice(0, 10);
 const mesMenos = (ym: string, n: number) => { const [y, m] = ym.split("-").map(Number); return new Date(Date.UTC(y, m - 1 - n, 1)).toISOString().slice(0, 7); };
@@ -925,7 +927,7 @@ async function prep(db: DB, admin: DB, personId: string, who: Who, lang?: string
   const delUltimo = ultimo ? acts.filter((a: any) => a.meeting_id === ultimo.id) : [];
   const pendientes = {
     reunion: ultimo?.meeting_date ?? null,
-    cerradas: delUltimo.filter((a: any) => a.status === "hecho").map((a: any) => ({ id: a.id, body: a.body, done_at: a.done_at?.slice(0, 10) ?? null })),
+    cerradas: delUltimo.filter((a: any) => a.status === "hecho").map((a: any) => ({ id: a.id, body: a.body, done_at: a.done_at ? diaBo(a.done_at) : null })),
     abiertas: delUltimo.filter((a: any) => OPEN.includes(a.status)).map((a: any) => ({ id: a.id, body: a.body, due_date: a.due_date, vencida: !!a.due_date && a.due_date < hoy })),
   };
   const yaEnPendientes = new Set(delUltimo.map((a: any) => a.id));
@@ -948,7 +950,7 @@ async function prep(db: DB, admin: DB, personId: string, who: Who, lang?: string
     }
   };
   grupoRep("incidencia", inc.filter((x: any) => x.kind !== "kudos").map((x: any) => ({ id: "inc:" + x.id, cat: x.category, fecha: x.occurred_on })), "Incidencia");
-  grupoRep("nota", ins.filter((x: any) => ["a mejorar", "retroceso"].includes(x.kind)).map((x: any) => ({ id: "ins:" + x.id, cat: x.category, fecha: x.created_at.slice(0, 10) })), "Nota a mejorar");
+  grupoRep("nota", ins.filter((x: any) => ["a mejorar", "retroceso"].includes(x.kind)).map((x: any) => ({ id: "ins:" + x.id, cat: x.category, fecha: diaBo(x.created_at) })), "Nota a mejorar");
   grupoRep("qa", (bugs as any[]).map((x, i) => ({ id: "qa:" + i, cat: x.categoria, fecha: x.dia })), "Error de QA");
 
   // 5) Candidatos de la ventana (sin lo que ya es repetición ni lo del último 1:1)
@@ -959,9 +961,9 @@ async function prep(db: DB, admin: DB, personId: string, who: Who, lang?: string
   const incV = inc.filter((x: any) => x.kind !== "kudos" && enVentana(x.occurred_on) && !usadoEnR.has("inc:" + x.id));
   incV.forEach((x: any, i: number) => add("I", i + 1, "incidencia", x.occurred_on, `Incidencia · ${x.category} (${x.severity})${x.note || x.detail ? ": " + (x.note || x.detail) : ""}`));
   const insV = ins.filter((x: any) => enVentana(x.created_at) && !usadoEnR.has("ins:" + x.id));
-  insV.forEach((x: any, i: number) => add("N", i + 1, "nota", x.created_at.slice(0, 10), `Nota (${x.kind}${x.category ? "/" + x.category : ""}): ${x.body}`));
+  insV.forEach((x: any, i: number) => add("N", i + 1, "nota", diaBo(x.created_at), `Nota (${x.kind}${x.category ? "/" + x.category : ""}): ${x.body}`));
   const hechas = acts.filter((a: any) => a.status === "hecho" && enVentana(a.done_at) && !yaEnPendientes.has(a.id));
-  hechas.forEach((a: any, i: number) => add("T", i + 1, "tarea", a.done_at.slice(0, 10), `Tarea cerrada: ${a.body}`));
+  hechas.forEach((a: any, i: number) => add("T", i + 1, "tarea", diaBo(a.done_at), `Tarea cerrada: ${a.body}`));
   const vencidas = acts.filter((a: any) => OPEN.includes(a.status) && a.due_date && a.due_date < hoy && !yaEnPendientes.has(a.id));
   vencidas.forEach((a: any, i: number) => add("V", i + 1, "tarea", a.due_date, `Tarea vencida: ${a.body} (venció ${a.due_date})`));
   const qaV = (bugs as any[]).filter((x, i) => enVentana(x.dia) && !usadoEnR.has("qa:" + i));
@@ -1022,7 +1024,7 @@ SEÑALES DE REPETICIÓN (solo para "recurrentes"; cita el id R):
 ${rep.map((r) => `${r.id} ${r.txt}`).join("\n") || "—"}
 
 MARCAS PREVIAS DEL LÍDER SOBRE TEMAS RECURRENTES:
-${(marcas.data ?? []).map((m: any) => `- "${m.tema}" → ${m.estado} (${m.created_at.slice(0, 10)})`).join("\n") || "—"}
+${(marcas.data ?? []).map((m: any) => `- "${m.tema}" → ${m.estado} (${diaBo(m.created_at)})`).join("\n") || "—"}
 (Si un tema marcado "resuelto" tiene un hecho con fecha POSTERIOR a esa marca, dilo en la evidencia. Si todos sus hechos son anteriores a la marca, no digas que volvió.)
 
 FOTO DEL MES (ya se muestra con números; NO repitas estas cifras, úsala solo como contexto de las preguntas):
@@ -1208,7 +1210,7 @@ async function prepGrupal(db: DB, admin: DB, tipo: TipoGrupal, groupId: string |
       if (a.status !== "hecho") lider.push({ person_id: a.person_id, clase: "tarea", solo_admin: a.private || !a.person_id, datos: { nombre: nombre(a.person_id), body: a.body, due_date: a.due_date } });
       continue;
     }
-    const x = { id: a.id, body: a.body, quien: a.scope === "equipo" ? null : nombre(a.owner_id) ?? "Gus", due_date: a.due_date, done_at: a.done_at?.slice(0, 10) ?? null };
+    const x = { id: a.id, body: a.body, quien: a.scope === "equipo" ? null : nombre(a.owner_id) ?? "Gus", due_date: a.due_date, done_at: a.done_at ? diaBo(a.done_at) : null };
     (a.status === "hecho" ? tareas.cerradas : a.due_date && a.due_date < hoy ? tareas.vencidas : tareas.abiertas).push({ ...x, equipo: a.scope === "equipo" });
   }
 
