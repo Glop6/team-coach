@@ -158,6 +158,9 @@ export function createApi() {
       // Cambio 54: quién ya tiene los avisos y los próximos 1:1 de este líder. Sin el SQL 37, quedan en null y no aparecen.
       { const [{ data: cf, error: ce }, { data: uu, error: uue }] = await Promise.all([sb.from("app_config").select("value").eq("key", "avisos").maybeSingle(), sb.from("uno_a_uno").select("*").order("fecha")]);
         out.avisos_config = ce ? null : cf?.value ?? null; out.uno_a_uno = uue ? null : uu ?? []; }
+      // Cambio 55: feedback (cada quien el suyo; el admin, todo) y encuesta de la primera semana. Sin el SQL 38, quedan en null y no aparecen.
+      { const [{ data: fb, error: fe }, { data: en, error: ee }] = await Promise.all([sb.from("feedback").select("*").order("created_at", { ascending: false }).limit(2000), sb.from("feedback_encuesta").select("*")]);
+        out.feedback = fe ? null : fb ?? []; out.feedback_encuesta = ee ? null : en ?? []; }
       // Quiénes son líderes (aunque no sean de mis grupos)
       try { const { data: lids } = await sb.rpc("lead_ids"); out.lead_ids = (lids ?? []).map((x) => (typeof x === "string" ? x : x.lead_ids ?? Object.values(x)[0])); } catch (_) { out.lead_ids = []; }
       // Reuniones que Gus compartió con un lead: solo resumen y temas
