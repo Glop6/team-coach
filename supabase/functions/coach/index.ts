@@ -148,15 +148,17 @@ async function roster(db: DB) {
   return { people: people ?? [], groups: groups ?? [], text: lines.join("\n") };
 }
 
+// Cambio 62: las notas y tareas privadas nunca entran a la IA, tampoco con la sesión del admin: lo que se genera
+// lo leen el líder y el co-líder de la persona.
 async function personContext(db: DB, personIds: string[], opts: { insights?: number } = {}) {
   if (!personIds.length) return "";
   const [{ data: people }, { data: ins }, { data: sug }, { data: act }] = await Promise.all([
     db.from("people").select("id,full_name").in("id", personIds),
-    db.from("insights").select("person_id,kind,category,body,created_at").in("person_id", personIds)
+    db.from("insights").select("person_id,kind,category,body,created_at").in("person_id", personIds).eq("private", false)
       .order("created_at", { ascending: false }).limit((opts.insights ?? 6) * personIds.length),
     db.from("suggestions").select("id,person_id,title,status,outcome,how,updated_at").in("person_id", personIds)
       .neq("status", "descartada"),
-    db.from("actions").select("person_id,body,status,due_date").in("person_id", personIds)
+    db.from("actions").select("person_id,body,status,due_date").in("person_id", personIds).eq("private", false)
       .in("status", ["pendiente", "en curso", "pausado"]),
   ]);
   const sugIds = (sug ?? []).map((s: any) => s.id);
@@ -897,12 +899,12 @@ async function prep(db: DB, admin: DB, personId: string, who: Who, lang?: string
   const antes = sumarDias(desde, -180);
   const enVentana = (d: string | null | undefined) => !!d && d.slice(0, 10) >= desde;
 
-  // 2) Datos (con los permisos de quien pide; la foto y QA con la clave de servicio, solo de esta persona)
+  // 2) Datos (con los permisos de quien pide y sin lo privado, Cambio 62; la foto y QA con la clave de servicio, solo de esta persona)
   const [foto, incR, insR, actR, marcas, bugs, logros] = await Promise.all([
     fotoMes(admin, p, hoy).catch((e) => ({ error: String(e?.message ?? e) })),
     db.from("incidents").select("id,kind,category,severity,occurred_on,note,detail,voided").or(`person_id.eq.${p.id}${p.bamboo_id ? `,bamboo_id.eq.${p.bamboo_id}` : ""}`).gte("occurred_on", antes),
-    db.from("insights").select("id,kind,category,body,created_at").eq("person_id", p.id).gte("created_at", antes),
-    db.from("actions").select("id,body,status,due_date,done_at,meeting_id,created_at").eq("person_id", p.id),
+    db.from("insights").select("id,kind,category,body,created_at").eq("person_id", p.id).eq("private", false).gte("created_at", antes),
+    db.from("actions").select("id,body,status,due_date,done_at,meeting_id,created_at").eq("person_id", p.id).eq("private", false),
     db.from("temas_recurrentes").select("tema,categoria,estado,created_at").eq("person_id", p.id).order("created_at", { ascending: false }).limit(20).then((r: any) => r, () => ({ data: [] })),
     bugsQa(admin, p.id, antes).catch(() => [] as any[]),
     reconocimientos(db, [p.id], desde),
