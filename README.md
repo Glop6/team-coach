@@ -14,6 +14,7 @@ Este repo es público: aquí no van nombres, correos ni datos del equipo. Esos d
 | `src/instalar.js`, `src/avisos.js`, `src/unoauno.js`, `src/sw.js` | Instalación y actualización, avisos del dispositivo, próximo 1:1 y service worker. |
 | `src/` | Código de la app (Preact + htm). `src/config.js` tiene la dirección y la clave publishable de Supabase; también la usa el dashboard. |
 | `src/perf/motor.js` | Las reglas de cálculo del dashboard como funciones puras. Es la referencia con la que se verificaron los resúmenes de `20_perf_resumen.sql`; la app solo toma de aquí los nombres de proyecto (a través de `equipos.js`). |
+| `src/perf_carga.js`, `src/perf/errores.js` | Carga de Rendimiento: copia en el dispositivo, reintentos y códigos de error (Cambio 66). |
 | `src/perf/equipos.js` | Reparto en los tres equipos del Monthly Meeting (Primary, SEO y Copywriters). Es el único lugar de esa regla: lo usan Rendimiento y el dashboard. |
 | `src/perf/qa.js` | Reglas de QA: bug (Failed/Critical), oportunidad (Opportunity/Observed), sin falla (Passed o respuesta NA; NA mezclado con Fixed es bug) y en curso, fuera del cálculo. Único lugar en JS (dashboard, `motor.js` y Rendimiento); su par en SQL está en `23_perf_qa_reglas.sql`. |
 | `dashboard/` | Vistas detalladas y comparativas del Performance Dashboard (admin y líderes). Lee el esquema `perf` y comparte la sesión con la app. Las personas del equipo ven ahí un aviso que las manda a "My performance". |
@@ -63,6 +64,7 @@ Este repo es público: aquí no van nombres, correos ni datos del equipo. Esos d
    | `46_panel_rapido.sql` (después del 45 y antes de publicar `bamboo-sync` y la app; si se repite el 44, hay que repetir este) | 63 · panel rápido, feriado movido dentro del mes y fecha de ingreso desde Bamboo | pendiente |
    | `47_alerta_coverage.sql` (después del 46 y antes de publicar la app; si se repite el 40, hay que repetir este) | 64 · alerta de choques de coverage con PTO y filtro de equipos para el PTO | pendiente |
    | `48_horas_aprobadas.sql` (después del 47 y antes de publicar `bamboo-sync` y la app) | 65 · horas aprobadas en Bamboo | pendiente |
+   | `49_performance_estable.sql` (después del 48 y antes de publicar la app; si se repite el 23, el 27 o el 28, hay que repetir este) | 66 · resúmenes de Performance guardados y carga en una sola respuesta | pendiente |
 
 3. **Exponer el esquema `perf`** en la API (Settings → API → Exposed schemas).
 4. **Cargar los datos del dashboard** en `perf`: `supabase/carga/LEEME.md`. Los ajustes con nombres del equipo (`app_settings.team_config`) están en un SQL privado.
@@ -76,6 +78,14 @@ Un SQL nuevo lleva el siguiente número libre y empieza con un encabezado que di
 - La sesión se mantiene abierta y se cierra tras 30 días sin uso (tarea diaria `limpieza-diaria` en la base).
 - Una persona inactiva (a mano o por Bamboo) pierde el acceso en el momento: sesiones cerradas, dispositivos borrados y entrada bloqueada hasta que un admin reactive su acceso en *Accesos*.
 - Los avisos salen de una cola en la base (`privado.avisos`) y solo llevan un título corto y un enlace. En *Accesos → App y avisos* se eligen las cuentas de prueba y se lanza a todos.
+
+## Carga de Performance (Cambio 66)
+
+- Los totales por persona y mes se guardan en `perf.res_*`. Cada cambio en `perf.records` o `perf.qa_records` anota qué recalcular; lo hace el dashboard al terminar una subida y, como respaldo, la tarea `resumen-rendimiento` cada minuto. `resumen-revision` compara todo cada noche.
+- Las reglas de cálculo no cambian de lugar: los resúmenes se llenan con `resumen_casos`, `resumen_qa`, `horario_mes` y `resumen_entregables`.
+- `perf.data_epoch.resumen` es la versión de los datos. Si no cambió, la app usa la copia del dispositivo (se borra al salir).
+- Códigos: `PERF-TIMEOUT` (consulta cortada por tiempo), `PERF-POOL` (base sin conexiones libres), `PERF-RED` (sin respuesta), `PERF-SQL` (otro error) y `PERF-DIF` (la revisión nocturna corrigió algo). Quedan en `perf.errores_carga`, que solo lee el admin.
+- Una versión nueva de la app entra en un momento al azar dentro de los 2 minutos siguientes a encontrarla.
 
 ## Feedback (Cambio 55)
 

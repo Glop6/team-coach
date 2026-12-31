@@ -1491,6 +1491,7 @@ async function undoBatch(batchId, label){
     if(!ME.canUpload){ alert('Only administrators can remove imports.'); return; }
     const { data, error } = await sb.rpc('undo_import_batch', { batch: batchId });
     if(error){ alert('Could not remove this import from the database: ' + error.message); return; }
+    recalcularResumen();
     // Cambio 37: rows put back come from the database, so the page reloads its data instead of patching it
     if(data && data.restaurados > 0){
       FILES_LOG = FILES_LOG.filter(f=>f.batchId !== batchId);
@@ -1541,6 +1542,7 @@ async function clearAllData(){
   if(ME){
     const { error } = await sb.rpc('clear_all_data');
     if(error){ alert('Could not delete the data: ' + error.message); return; }
+    recalcularResumen();
   }
   STORE = {};
   QA_STORE = {};
@@ -5720,10 +5722,14 @@ async function startApp(user){
     if(!LOADED_FROM || LOADED_FROM < desdeDispon) await cargarDisponibilidad();
     filters.from = window.DEFAULT_FROM;
     updateHistoryButton();
+    if(ERRORES_PERF) ERRORES_PERF.mandarErrores(async l=>{ const { error } = await sb.rpc('registrar_errores', { p_lista: l }); if(error) throw error; });
   }catch(err){
     console.error('Data load failed', err);
     hideImportProgress();
-    showSaveNotice('Could not load the shared data: ' + errText(err) + '. Reload to try again.', true);
+    // Cambio 66: short code, and a record of the failure (src/perf/errores.js)
+    const codigo = ERRORES_PERF ? ERRORES_PERF.codigoPerf(err) : '';
+    if(ERRORES_PERF) ERRORES_PERF.anotarError({ codigo, seccion: 'dashboard', detalle: errText(err), version: 'dashboard' });
+    showSaveNotice('Could not load the shared data' + (codigo ? ' (' + codigo + ')' : '') + ': ' + errText(err) + '. Reload to try again.', true);
   }
   renderApp();
 }
@@ -5977,6 +5983,7 @@ window.DELETE_RECORDS = async keys => {
     if(error) throw error;
   }
   await refreshSyncEpochAfterOwnChange();
+  recalcularResumen();
 };
 
 window.DELETE_QA = async keys => {
@@ -5985,6 +5992,7 @@ window.DELETE_QA = async keys => {
     if(error) throw error;
   }
   await refreshSyncEpochAfterOwnChange();
+  recalcularResumen();
 };
 // Drops the upload-history lines of a document that was removed as a whole.
 window.DELETE_FILE_LOG = async fileName => {
@@ -6002,6 +6010,7 @@ window.CAN_EDIT_LOE = rec => {
 window.SAVE_LOE = async (rec, loe, ok) => {
   const { error } = await sb.rpc('set_record_manual', { p_key: rec.dedupKey, p_loe: loe, p_ok: !!ok });
   if(error) throw error;
+  recalcularResumen();
 };
 
 /* ---------- people matching (so each row knows whose it is) ---------- */
@@ -6029,6 +6038,16 @@ async function fetchEpoch(){
   if(error) throw error;
   return Number(data.epoch);
 }
+// Cambio 66: epoch plus the version of the data (resumen). null = something changed that is not summarized yet, or SQL 49 has not
+// been run: then the changes are asked for as before.
+async function fetchVersion(){
+  const { data, error } = await sb.rpc('version_datos');
+  if(!error && data) return { epoch: Number(data.epoch), resumen: data.resumen || null };
+  if(error && !faltaFuncion(error)) throw error;
+  return { epoch: await fetchEpoch(), resumen: null };
+}
+// The totals the app shows are recalculated now instead of in the next minute. Nobody waits for it: the database also does it on its own.
+function recalcularResumen(){ sb.rpc('resumen_actualizar').then(({ error })=>{ if(error && !faltaFuncion(error)) console.warn('Summary not recalculated now', error); }, ()=>{}); }
 async function readSyncMeta(){
   try{ const r = await window.storage.get('meta:sync'); return r ? JSON.parse(r.value) : null; }catch(e){ return null; }
 }
@@ -6040,6 +6059,7 @@ async function writeSyncMeta(m){ if(SALIENDO) return; try{ await window.storage.
 const QUARTER_MONTHS = 3;
 const SYNC_VERSION = 7;          // 7 (Cambio 63): the copy keeps only the last quarter. A copy of another version is downloaded again
 let LOADED_FROM = null;          // Date: data older than this is NOT in memory yet. null = everything is loaded
+let ERRORES_PERF = null;         // src/perf/errores.js (Cambio 66)
 let SYNC = null;                 // { epoch, lastSync } of what is in memory; null = it has to be downloaded again
 let CARGADO = false;             // the first load of this page already finished
 let SIN_PANEL = false;           // SQL 46 has not been run: rows are read as before, and from the start of the year
@@ -6111,11 +6131,17 @@ async function traerPanel(table, { desde, hasta, sinFecha, cambios }, etiqueta){
 }
 
 /* ---------- months that are not loaded: summary from the database ---------- */
-async function cargarResumen(){
+// Cambio 66: with the same version, the answer saved in this browser is used
+async function cargarResumen(version){
   if(!sb || !ME || SIN_PANEL) return;
   const p = { p_desde: dataWindowStart().toISOString(), p_hasta: monthStartBack(QUARTER_MONTHS - 1).toISOString(), p_zona: Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/La_Paz' };
-  const [c, q, d] = await Promise.all([sb.rpc('panel_resumen', p), sb.rpc('panel_resumen_qa', p), ME.canUpload ? sb.rpc('panel_documentos') : { data: null }]);
+  const clave = version ? JSON.stringify([version, p, ME.canUpload]) : null;
+  let guardado = null;
+  if(clave) try{ const r = await window.storage.get('meta:resumen'); const g = r && JSON.parse(r.value); if(g && g.clave === clave) guardado = g; }catch(e){}
+  const [c, q, d] = guardado ? guardado.datos.map(data=>({ data }))
+    : await Promise.all([sb.rpc('panel_resumen', p), sb.rpc('panel_resumen_qa', p), ME.canUpload ? sb.rpc('panel_documentos') : { data: null }]);
   if(c.error || q.error){ if(!faltaFuncion(c.error)) console.error('Monthly summary not loaded', c.error || q.error); return; }
+  if(clave && !guardado && !d.error && !SALIENDO) try{ await window.storage.set('meta:resumen', JSON.stringify({ clave, datos: [c.data, q.data, d.data] })); }catch(e){}
   const mia = r => !VISIBLE_PIDS || enMiAlcance(r);
   RESUMEN = c.data.map(a=>canonOwner({ mes:a[0], ownerKey:a[1], ownerDisplay:a[2], ownerRaw:a[3], project:a[4], system:a[5], workType:a[6], about:a[7], sourceType:a[8], status:a[9], isQueue:a[10], categoria:a[11], n:a[12] })).filter(mia);
   RESUMEN_QA = q.data.map(a=>canonOwner({ mes:a[0], ownerKey:a[1], ownerRaw:a[2], n:a[3] })).filter(mia);
@@ -6238,18 +6264,20 @@ async function syncData(){
   showImportProgress('Loading your data…');
   try{
     await colaCopia;
-    const [epoch, meta] = await Promise.all([fetchEpoch(), CARGADO ? null : readSyncMeta()]);
+    const [{ epoch, resumen }, meta] = await Promise.all([fetchVersion(), CARGADO ? null : readSyncMeta()]);
     let guardar = false;
     if(!CARGADO && meta && meta.v === SYNC_VERSION && meta.epoch === epoch && meta.lastSync && meta.loadedFrom){
       await loadAll();   // this person's local copy
-      if(meta.n && Object.keys(STORE).length === meta.n[0] && Object.keys(QA_STORE).length === meta.n[1]){ SYNC = { epoch, lastSync: meta.lastSync }; LOADED_FROM = new Date(meta.loadedFrom); }
+      if(meta.n && Object.keys(STORE).length === meta.n[0] && Object.keys(QA_STORE).length === meta.n[1]){ SYNC = { epoch, lastSync: meta.lastSync, resumen: meta.resumen || null }; LOADED_FROM = new Date(meta.loadedFrom); }
     } else if(SYNC && SYNC.epoch !== epoch) SYNC = null;
     const full = !SYNC;
     // 5-minute overlap so rows committed around the last sync are never missed (re-applying is harmless)
     const que = full ? { desde: CARGADO ? LOADED_FROM : inicioVentana(), sinFecha: true }
       : { cambios: new Date(new Date(SYNC.lastSync).getTime() - 5 * 60 * 1000).toISOString() };
-    const [recs, qas] = await Promise.all([traer('records', que, 'cases'), traer('qa_records', que, 'QA reviews'),
-      cargarResumen(), ME.role !== 'contractor' ? loadFilesLog() : null]);
+    // Cambio 66: nothing changed since this copy was saved, so no rows are asked for
+    const igual = !full && !!resumen && SYNC.resumen === resumen, nada = { recs: [], cambio: null };
+    const [recs, qas] = await Promise.all([igual ? nada : traer('records', que, 'cases'), igual ? nada : traer('qa_records', que, 'QA reviews'),
+      cargarResumen(resumen), ME.role !== 'contractor' ? loadFilesLog() : null]);
     if(full){ // only after everything was fetched, so a failed load never leaves the page empty
       STORE = {}; QA_STORE = {}; guardar = true;
       if(!CARGADO) LOADED_FROM = inicioVentana();
@@ -6263,8 +6291,8 @@ async function syncData(){
       Object.values(STORE).forEach(r=>poner(STORE, r, r.date)); Object.values(QA_STORE).forEach(r=>poner(QA_STORE, r, r.dateCompleted));
     }
     const ultimo = [full ? null : SYNC.lastSync, recs.cambio, qas.cambio].filter(Boolean).map(x=>new Date(x)).sort((a, b)=>b - a)[0];
-    if(recs.recs.length || qas.recs.length || (SYNC && SYNC.sucia)) guardar = true;
-    SYNC = { epoch, lastSync: (ultimo || new Date()).toISOString() };
+    if(recs.recs.length || qas.recs.length || (SYNC && (SYNC.sucia || SYNC.resumen !== resumen))) guardar = true;
+    SYNC = { epoch, lastSync: (ultimo || new Date()).toISOString(), resumen };
     CARGADO = true;
     reapplySystemRules();
     if(guardar) persistAll(true);   // in the background: the page doesn't wait for it
@@ -6345,6 +6373,7 @@ async function pushImportToSupabase(pi){
       if(!personIdFor(rec)){ const k = rec.ownerDisplay || rec.ownerRaw || '(blank)'; unmatched[k] = (unmatched[k] || 0) + 1; }
     });
     if(supK.length) await refreshSyncEpochAfterOwnChange();
+    recalcularResumen();
     const un = Object.entries(unmatched).sort((a, b)=>b[1] - a[1]);
     if(un.length) console.info('Rows not tied to a team member:', un);
     return true;
@@ -6379,6 +6408,7 @@ async function refreshSyncEpochAfterOwnChange(){
   catch(e){ console.error('Team split rule not loaded (src/perf/equipos.js)', e); }
   try{ REGLAS_QA = await import('../src/perf/qa.js'); }
   catch(e){ console.error('QA rules not loaded (src/perf/qa.js)', e); showSaveNotice('Could not load the QA rules: QA numbers are not available. Reload the page.', true); }
+  try{ ERRORES_PERF = await import('../src/perf/errores.js'); }catch(e){ console.error('Error codes not loaded (src/perf/errores.js)', e); }
   // A shared snapshot file already carries its own data and needs no sign-in.
   if(window.__PRELOADED__ && Array.isArray(window.__PRELOADED__)){
     hideAuth();

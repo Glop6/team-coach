@@ -6,7 +6,7 @@
 //    nombre y la tendencia de cada persona es contra su propio historial.
 //  - Persona: solo lo suyo. Si no tiene casos, la sección no aparece.
 //  Cambio 61: el menú de admin y líderes depende solo del rol; si los datos no cargan, la sección lo dice y deja reintentar.
-//  Los números vienen resumidos de la base (20_perf_resumen.sql), con las reglas de perf/motor.js.
+//  Cambio 66: la carga está en perf_carga.js. Los números vienen ya resumidos de la base (49_performance_estable.sql), con las reglas de perf/motor.js.
 //  Se cruzan con Team Coach: grupos, reuniones, incidencias, kudos y horas de Bamboo.
 //  LOE en minutos; se muestra en horas.
 // =====================================================================
@@ -383,7 +383,26 @@ function Cargando({ perf }) {
   const otra = async () => { setBusy(true); await reloadPerf(); setBusy(false); };
   return html`<section class="page narrow"><h1>${t("Rendimiento")}</h1>${perf.available ? html`<${Empty}>${t("Todavía no hay datos de rendimiento.")}<//>`
     : html`<div class="warn mt" role="alert"><p>${t("No se pudieron cargar los datos.")}${perf.reintentando ? " " + t("Reintentando…") : ""}</p>
-      <p class="small muted">${srv(perf.error)}</p><button class="primary" disabled=${busy && !perf.reintentando} onClick=${otra}>${t("Reintentar")}</button></div>`}</section>`;
+      <p class="small muted">${perf.codigo ? perf.codigo + " · " : ""}${srv(perf.error)}</p><button class="primary" disabled=${busy && !perf.reintentando} onClick=${otra}>${t("Reintentar")}</button></div>`}</section>`;
+}
+
+// Cambio 66: lo que se ve no es lo último, o falta una parte. El resto de la página sigue igual.
+const PARTE = { people: "Personas", casos: "Casos", qa: "QA", horario: "Horario", entregables: "Deliverables Used", equipos: "Equipos" };
+function AvisoCarga() {
+  const { perf, reloadPerf } = useApp();
+  const [busy, setBusy] = useState(false);
+  const errores = perf?.errores ?? [];
+  if (!perf?.fallo && !errores.length) return null;
+  const otra = async () => { setBusy(true); await reloadPerf(); setBusy(false); };
+  const lista = (l) => l.map((e) => t(PARTE[e.seccion] ?? e.seccion)).join(", ");
+  const sin = errores.filter((e) => !e.anterior), con = errores.filter((e) => e.anterior);
+  return html`<div class="warn mt" role="status"><p>${[
+      perf.fallo && t("No se pudo actualizar. Ves los datos guardados el {d}.", { d: new Date(perf.at).toLocaleString(getLang() === "en" ? "en-US" : "es-BO", { dateStyle: "medium", timeStyle: "short" }) }),
+      sin.length > 0 && t("No se pudo cargar: {p}. Lo demás está completo.", { p: lista(sin) }),
+      con.length > 0 && t("No se pudo actualizar: {p}. Ves los datos anteriores.", { p: lista(con) }),
+      perf.reintentando && t("Reintentando…")].filter(Boolean).join(" ")}
+    <span class="small muted">${[...new Set([perf.fallo, ...errores.map((e) => e.codigo)].filter(Boolean))].join(" · ")}</span></p>
+    <button class="small" disabled=${busy && !perf.reintentando} onClick=${otra}>${t("Reintentar")}</button></div>`;
 }
 
 // ---------------------------------------------------------------------
@@ -411,7 +430,7 @@ export function RendimientoInicio() {
   const todos = serie(activos);
   const ex = [...modelo.personas.values()].filter((p) => !p.active);
   const lideres = (gid) => data.group_leads.filter((l) => l.group_id === gid).sort((a, b) => b.is_primary - a.is_primary).map((l) => idx.person(l.person_id)?.full_name).filter(Boolean);
-  return html`<section class="page">
+  return html`<section class="page"><${AvisoCarga} />
     <header class="page-head"><div><h1>${t("Rendimiento")}</h1>
       <p class="muted">${isAdmin ? t("Todo el equipo, {m}.", { m: mesLargo(meses[sel]) }) : t("Tus grupos, {m}.", { m: mesLargo(meses[sel]) })}</p></div>
       <${EnlaceDashboard} /></header>
@@ -458,7 +477,7 @@ export function RendimientoGrupo({ id }) {
   const conversar = mem.filter((p) => p.conCasos).map((p) => ({ p, tr: tendencia(p.cases, sel).k, inc: p.inc[sel] })).filter((x) => x.tr === "baja" || x.inc);
   const reconocer = mem.filter((p) => p.kudos[sel]);
   const migas = isAdmin || misGrupos.length > 1 ? [[t("Rendimiento"), "#/rendimiento"], [g.name]] : [[g.name]];
-  return html`<section class="page" style=${`--c:${g.color}`}>
+  return html`<section class="page" style=${`--c:${g.color}`}><${AvisoCarga} />
     <${Migas} partes=${migas} />
     <header class="page-head"><div><h1>${g.name}</h1><p class="muted">${t("Totales del grupo. Sin rankings: la lista va por nombre y la tendencia de cada persona es contra su propio historial.")}</p></div>
       <${EnlaceDashboard} /></header>
@@ -520,7 +539,7 @@ export function RendimientoPersona({ id }) {
     ...p.reuniones.map((m) => ({ d: String(m.meeting_date), txt: t("Reunión {k}", { k: t(MEETING_KIND[m.kind] ?? "Otra") }), c: EV.reunion })),
     ...meses.flatMap((m, i) => [p.inc[i] ? { d: m, txt: p.inc[i] === 1 ? t("1 incidencia") : t("{n} incidencias", { n: p.inc[i] }), c: EV.incidencia } : null, p.kudos[i] ? { d: m, txt: t("{n} kudos", { n: p.kudos[i] }), c: EV.kudos } : null]).filter(Boolean),
   ].sort((a, b2) => b2.d.localeCompare(a.d)).slice(0, 8);
-  return html`<section class="page person" style=${`--c:${color}`}>
+  return html`<section class="page person" style=${`--c:${color}`}><${AvisoCarga} />
     ${migas.length > 0 && html`<${Migas} partes=${migas} />`}
     ${cabeza}
     <div class="mt"><${SelectorMes} meses=${meses} sel=${sel} onSel=${setSel} /></div>

@@ -33,9 +33,11 @@ const usarEstado = () => { const [, set] = useState(0); useEffect(() => { const 
 export const registro = () => reg ?? (navigator.serviceWorker ? navigator.serviceWorker.ready : Promise.reject(new Error("sin service worker")));
 
 // Cambio 63: la versión nueva entra sola al abrir la app o al volver después de 10 minutos, nunca encima de algo sin guardar.
+// Cambio 66: y no en el momento, sino en un turno al azar dentro de los 2 minutos siguientes a encontrarla. Así, después de
+// publicar, no recargan todos a la vez. El botón "Actualizar" no espera.
 // Fuera de esos momentos, o si hay algo escrito, queda el botón "Actualizar".
-const AUSENTE = 10 * 60000, MARGEN = 30000;   // MARGEN: cuánto se espera a que termine de bajar después de abrir o volver
-let hastaCuando = 0, seFue = 0, usada = false, reintento = null;
+const RETRASO = 2 * 60000, AUSENTE = 10 * 60000, MARGEN = 30000;   // MARGEN: cuánto se espera a que termine de bajar después de abrir o volver
+let hastaCuando = 0, turno = 0, enEspera = null, seFue = 0, usada = false, reintento = null;
 const inicial = new Map();   // campo → lo que tenía antes de que la persona lo tocara
 const valorDe = (el) => (el.isContentEditable ? el.textContent : el.type === "checkbox" || el.type === "radio" ? String(el.checked) : el.value);
 const esTexto = (el) => el.isContentEditable || el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !["checkbox", "radio", "button", "submit", "range"].includes(el.type));
@@ -55,6 +57,8 @@ export function haySinGuardar() {
 function intentarSola() {
   clearTimeout(reintento);
   if (!hayNueva || recargando || Date.now() > hastaCuando || !navigator.onLine) return;
+  const falta = turno - Date.now();
+  if (falta > 0) { hastaCuando = turno + MARGEN; reintento = setTimeout(intentarSola, falta); return; }
   if (haySinGuardar()) { reintento = setTimeout(intentarSola, 1000); return; }
   // Por si una versión no llegara a entrar: nunca dos recargas solas seguidas
   try { if (Date.now() - Number(sessionStorage.getItem("tc-actualizada") || 0) < 60000) return; sessionStorage.setItem("tc-actualizada", Date.now()); } catch (_) { return; }
@@ -76,13 +80,13 @@ export function iniciarApp() {
   sw.addEventListener("message", (e) => { if (e.data?.tipo === "ir" && /^#\//.test(e.data.hash)) location.hash = e.data.hash; });
   sw.register("sw.js", { updateViaCache: "none" }).then((r) => {
     reg = r;
-    const revisar = () => { if (r.waiting && sw.controller) { hayNueva = true; avisar(); intentarSola(); } };
+    const revisar = () => { if (r.waiting && sw.controller) { if (r.waiting !== enEspera) { enEspera = r.waiting; turno = Date.now() + Math.random() * RETRASO; } hayNueva = true; avisar(); intentarSola(); } };
     revisar();
     r.addEventListener("updatefound", () => r.installing?.addEventListener("statechange", revisar));
     const buscar = () => { if (navigator.onLine) r.update().catch(() => {}); };
     setInterval(buscar, 30 * 60000);
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState !== "visible") { seFue = Date.now(); hastaCuando = 0; return; }
+      if (document.visibilityState !== "visible") { seFue = Date.now(); if (turno < Date.now()) hastaCuando = 0; return; }   // con turno pendiente, recarga aunque no la esté mirando
       buscar();
       if (seFue && Date.now() - seFue > AUSENTE) abrirMargen();
     });
