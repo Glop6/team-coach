@@ -1584,6 +1584,7 @@ async function commitImport(){
     if(!saved) return;
   }
 
+  const reemplazo = (pendingImport.supersededQaKeys||[]).length + (pendingImport.supersededKeys||[]).length > 0;
   pendingImport.staged.forEach(({rec})=>{ STORE[rec.dedupKey] = rec; });
   (pendingImport.supersededQaKeys||[]).forEach(k=>{ delete QA_STORE[k]; delete QA_CATEGORIES[k]; });
   (pendingImport.supersededKeys||[]).forEach(k=>{ delete STORE[k]; });
@@ -1597,7 +1598,8 @@ async function commitImport(){
   if(ME){
     // Cambio 39: the database sets each new row's category and marks repeated reworks (and may re-mark older rows),
     // so the page reads back what changed instead of keeping its own copy of the new rows
-    try{ await syncData(); showSaveNotice('Saved to the shared database.', false); }
+    // Cambio 62: if this upload replaced rows, the local copy is saved first; syncData starts from it and would bring them back
+    try{ if(reemplazo) await persistAll(true); await syncData(); showSaveNotice('Saved to the shared database.', false); }
     catch(e){ console.error(e); persistAll(true); showSaveNotice('Saved to the shared database. Reload the page to see the updated hours.', true); }
   } else persistAll(false);
   renderApp();
@@ -5099,18 +5101,18 @@ function renderArchivos(){
   if(!FILES_LOG.length) return clearBtn + '<div class="empty">No files have been loaded in this session yet.</div>';
   const rows = FILES_LOG.slice().reverse().map(f=>`
     <tr>
-      <td>${esc(f.name)}</td>
+      <td>${esc(f.name)}${f.incompleta ? ' <span class="badge bad">Not finished</span>' : ''}</td>
       <td class="muted">${esc(f.sheet)}</td>
       <td><span class="badge ${f.type.startsWith('error')||f.type==='unrecognized' ? 'bad':'ok'}">${esc(f.type)}</span></td>
       <td class="num">${f.count.toLocaleString('en-US')}</td>
       <td class="num muted">${f.excluded||0}</td>
       <td class="muted">${fmtDate(new Date(f.importedAt))}</td>
-      <td>${f.batchId ? `<button class="btn removeBatchBtn" data-batch="${esc(f.batchId)}" data-label="${esc(f.name)}" style="font-size:11px; padding:4px 9px;">Remove</button>` : '<span class="muted" style="font-size:11px;">—</span>'}</td>
+      <td>${f.batchId ? `<button class="btn removeBatchBtn" data-batch="${esc(f.batchId)}" data-label="${esc(f.name)}" style="font-size:11px; padding:4px 9px;">Undo</button>` : '<span class="muted" style="font-size:11px;">—</span>'}</td>
     </tr>`).join('');
   return clearBtn + `<div class="card"><h3>Upload history</h3>
     <table><thead><tr><th>File</th><th>Sheet</th><th>Detected type</th><th>Records imported</th><th>Excluded</th><th>Upload date</th><th></th></tr></thead>
     <tbody>${rows}</tbody></table>
-    <p class="muted" style="font-size:11px; margin-top:8px;">"Remove" undoes an entire upload batch — every file you selected together in one upload. It only removes records that still show this batch as their source (records later updated by a newer upload aren't touched).</p>
+    <p class="muted" style="font-size:11px; margin-top:8px;">"Undo" reverts an entire upload — every file you selected together. Rows it added are removed, and rows it changed or replaced go back to how they were. If a newer upload changed those rows, undo the newer one first.${FILES_LOG.some(f=>f.incompleta) ? ' <strong>"Not finished"</strong>: the upload is still running or stopped halfway. If nobody is uploading right now, undo it and upload the file again.' : ''}</p>
   </div>`;
 }
 function wireArchivosButtons(){
@@ -6012,7 +6014,7 @@ async function writeSyncMeta(m){ try{ await window.storage.set('meta:sync', JSON
 // for "vs previous month" comparisons) reaches back further — e.g. in Jan–Mar — it reaches back that far.
 function dataWindowStart(){ const n = new Date(); const jan1 = new Date(n.getFullYear(), 0, 1), back = new Date(n.getFullYear(), n.getMonth() - 6, 1); return back < jan1 ? back : jan1; }
 const DEFAULT_VIEW_MONTHS = 6;   // what the filters show by default
-const SYNC_VERSION = 5;          // 4 (Cambio 37): local copy keeps manual LOE and Deliverables Used; 5 (Cambio 39): category, ticket, repeated reworks, data-quality notice
+const SYNC_VERSION = 6;          // 4 (Cambio 37): local copy keeps manual LOE and Deliverables Used; 5 (Cambio 39): category, ticket, repeated reworks, data-quality notice; 6 (Cambio 62): drops rows that a replaced upload had left in the local copy
 let LOADED_FROM = null;          // Date: data older than this is NOT in memory yet. null = everything is loaded
 const DATE_COL = { records: 'event_date', qa_records: 'date_completed' };
 function monthStartBack(n){ const d = new Date(); return new Date(d.getFullYear(), d.getMonth() - n, 1); }
@@ -6063,7 +6065,7 @@ async function withRetry(fn, tries = 4){
   }
   throw last;
 }
-function errText(e){ return (e && (e.message || e.details || e.hint)) ? [e.message, e.details, e.hint].filter(Boolean).join(' — ') : JSON.stringify(e); }
+function errText(e){ return (e && (e.message || e.details || e.hint)) ? [e.message, /\n\s*at /.test(e.details||'') ? '' : e.details, e.hint].filter(Boolean).join(' — ') : JSON.stringify(e); }
 
 // Reads by id RANGES (index lookups) instead of OFFSET paging: deep OFFSETs get slower the further
 // they go and hit the database's statement timeout once there are ~100k rows.
@@ -6091,12 +6093,19 @@ async function fetchPaged(table, cols, since, label, extra){
 }
 
 async function loadFilesLog(){
-  const { data, error } = await sb.from('upload_batches')
-    .select('batch_id, file_name, sheet_name, file_type, row_count, excluded, created_at')
-    .order('created_at', { ascending: true }).limit(5000);
-  if(error || !data) return;
+  // Cambio 62: por páginas (la API entrega 1000 filas como máximo) y con la marca de subida sin terminar (SQL 45)
+  const COLS = 'batch_id, file_name, sheet_name, file_type, row_count, excluded, created_at';
+  let cols = COLS + ', completa';
+  const data = [];
+  for(let i = 0; ; i += 1000){
+    const r = await sb.from('upload_batches').select(cols).order('created_at', { ascending: true }).order('id').range(i, i + 999);
+    if(r.error && cols !== COLS){ cols = COLS; i -= 1000; continue; } // sin el SQL 45
+    if(r.error || !r.data) return;
+    data.push(...r.data);
+    if(r.data.length < 1000) break;
+  }
   FILES_LOG = data.map(b=>({ name: b.file_name, sheet: b.sheet_name || '-', type: b.file_type || '',
-    count: b.row_count || 0, excluded: b.excluded || 0, importedAt: new Date(b.created_at), batchId: b.batch_id }));
+    count: b.row_count || 0, excluded: b.excluded || 0, importedAt: new Date(b.created_at), batchId: b.batch_id, incompleta: b.completa === false }));
 }
 
 async function syncData(){
@@ -6147,6 +6156,9 @@ async function pushInChunks(table, rows, label, size = 500, conc = 3){
 
 async function pushImportToSupabase(pi){
   if(!sb || !ME || !ME.canUpload) return true;
+  // Cambio 62: the upload is registered BEFORE touching any saved row, so if it stops halfway its line is already
+  // in Files loaded and "Undo" can put everything back. "escribio" says whether saved rows may have changed.
+  let escribio = false, registrada = false;
   try{
     showImportProgress('Saving to the shared database…');
     // Cambio 37: unchanged rows are not written again (they keep their own upload), and before anything
@@ -6164,6 +6176,16 @@ async function pushImportToSupabase(pi){
         if(error) throw error;
       }
     }
+    const batchRows = pi.fileSummaries.map(f=>({ batch_id: currentImportBatchId, file_name: f.name, sheet_name: f.sheet,
+      file_type: f.type, row_count: f.count, excluded: f.excluded, uploaded_by: ME.personId }));
+    let conMarca = true; // false if SQL 45 has not been run: same lines, without the "not finished" mark
+    if(batchRows.length){
+      let { error } = await sb.from('upload_batches').insert(batchRows.map(b=>({ ...b, completa: false })));
+      if(error && /completa/.test(error.message || '')){ conMarca = false; ({ error } = await sb.from('upload_batches').insert(batchRows)); }
+      if(error) throw error;
+      registrada = true;
+    }
+    escribio = true;
     const sup = pi.supersededQaKeys || [];
     for(let i = 0; i < sup.length; i += 200){
       const { error } = await sb.rpc('delete_qa_by_keys', { keys: sup.slice(i, i + 200) });
@@ -6177,10 +6199,8 @@ async function pushImportToSupabase(pi){
     }
     await pushInChunks('records', recRows, 'cases');
     await pushInChunks('qa_records', qaRows, 'QA reviews');
-    const batchRows = pi.fileSummaries.map(f=>({ batch_id: currentImportBatchId, file_name: f.name, sheet_name: f.sheet,
-      file_type: f.type, row_count: f.count, excluded: f.excluded, uploaded_by: ME.personId }));
-    if(batchRows.length){
-      const { error } = await sb.from('upload_batches').insert(batchRows);
+    if(registrada && conMarca){
+      const { error } = await sb.from('upload_batches').update({ completa: true }).eq('batch_id', currentImportBatchId);
       if(error) throw error;
     }
     // Let the uploader know about rows that could not be tied to a person on the team
@@ -6195,7 +6215,16 @@ async function pushImportToSupabase(pi){
     return true;
   }catch(err){
     console.error('Save to database failed', err);
-    alert('Could not save to the shared database, so nothing was imported. ' + errText(err) + '\nYou can try again — files already saved will not be duplicated.');
+    if(!escribio){
+      alert('Could not save to the shared database, so nothing was imported. ' + errText(err) + '\nYou can try again.');
+      return false;
+    }
+    alert('The upload stopped before finishing, so part of it may already be saved. ' + errText(err)
+      + '\n\nGo to "Files loaded", press Undo on this upload to put everything back as it was, and then upload the file again.');
+    // The page reloads its data: what it had in memory no longer matches the database
+    closeModal();
+    try{ await writeSyncMeta({}); await syncData(); renderApp(); }
+    catch(e){ console.error(e); showSaveNotice('The upload did not finish. Reload the page, then undo it in Files loaded.', true); }
     return false;
   }finally{
     hideImportProgress();

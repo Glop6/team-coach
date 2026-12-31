@@ -3,6 +3,8 @@ import { createClient } from "@supabase/supabase-js";
 import { SUPABASE_URL, SUPABASE_KEY } from "./config.js";
 import { quitarDispositivo } from "./avisos.js";
 
+// Cambio 62: la API entrega como máximo 1000 filas por consulta. Se piden todas, por páginas y con orden fijo.
+const ORDEN = { group_leads: ["group_id", "person_id"] };
 const TABLES = ["groups", "people", "group_leads", "meetings", "insights", "actions", "suggestions", "suggestion_updates", "profiles", "reviews", "ideas"];
 
 // Cambio 54: en el dispositivo no quedan datos del equipo. Al salir se borran los borradores y la copia local del
@@ -65,6 +67,13 @@ export function createApi() {
     return data;
   };
 
+  const todas = async (q) => {
+    const out = [];
+    for (let i = 0; ; i += 1000) { const x = check(await q().range(i, i + 999)) ?? []; out.push(...x); if (x.length < 1000) return out; }
+  };
+  // Igual, para lo opcional: si falta la tabla devuelve { data: null, error } y la app sigue
+  const todasOpc = (q) => todas(q).then((data) => ({ data, error: null }), (error) => ({ data: null, error }));
+
   return {
     demo: false,
     async session() {
@@ -123,27 +132,27 @@ export function createApi() {
     },
     async loadAll() {
       const res = await Promise.all(
-        TABLES.map((t) => sb.from(t).select("*").limit(5000))
+        TABLES.map((t) => todas(() => (ORDEN[t] ?? ["created_at", "id"]).reduce((q, c) => q.order(c), sb.from(t).select("*"))))
       );
       const out = {};
-      TABLES.forEach((t, i) => (out[t] = check(res[i]) ?? []));
+      TABLES.forEach((t, i) => (out[t] = res[i]));
       // Incidencias (Cambio 18): si la tabla aún no existe, la app sigue igual
-      { const { data: inc, error: ie } = await sb.from("incidents").select("*").order("occurred_on", { ascending: false }).order("created_at", { ascending: false }).limit(3000);
+      { const { data: inc, error: ie } = await todasOpc(() => sb.from("incidents").select("*").order("occurred_on", { ascending: false }).order("created_at", { ascending: false }).order("id"));
         out.incidents = ie ? [] : inc ?? []; out.incidents_error = ie ? ie.message : null; }
       // Campanita (Cambio 19): hasta cuándo revisé cada sección. Sin la tabla, todo sigue igual.
       { const { data: us, error: ue } = await sb.from("user_seen").select("*"); out.user_seen = ue ? [] : us ?? []; out.user_seen_error = ue ? ue.message : null; }
       // Cambio 20: comentarios en pendientes y "mis reuniones" (solo personas del equipo). Sin el SQL, todo sigue igual.
-      { const { data: ac, error: ae } = await sb.from("action_comments").select("*").order("created_at").limit(5000); out.action_comments = ae ? [] : ac ?? []; out.action_comments_error = ae ? ae.message : null; }
+      { const { data: ac, error: ae } = await todasOpc(() => sb.from("action_comments").select("*").order("created_at").order("id")); out.action_comments = ae ? [] : ac ?? []; out.action_comments_error = ae ? ae.message : null; }
       { const { data: mm, error: me } = await sb.rpc("my_meetings"); out.my_meetings = me ? [] : mm ?? []; }
       // Cambio 44: qué sugerencias de la IA aceptó o rechazó cada líder (últimos 90 días). Sin el SQL 30, queda vacío.
       { const desde = new Date(Date.now() - 90 * 86400000).toISOString();
-        const { data: fb, error: fe } = await sb.from("ai_feedback").select("*").gte("created_at", desde).order("created_at", { ascending: false }).limit(5000);
+        const { data: fb, error: fe } = await todasOpc(() => sb.from("ai_feedback").select("*").gte("created_at", desde).order("created_at", { ascending: false }).order("id"));
         out.ai_feedback = fe ? [] : fb ?? []; }
       // Cambio 52: personas nuevas o que salieron de Bamboo (solo el admin recibe filas). Sin el SQL 35, queda vacío.
-      { const { data: nv, error: ne } = await sb.from("bamboo_novedades").select("*").order("detected_at", { ascending: false }).limit(2000); out.novedades = ne ? [] : nv ?? []; }
+      { const { data: nv, error: ne } = await todasOpc(() => sb.from("bamboo_novedades").select("*").order("detected_at", { ascending: false }).order("bamboo_id")); out.novedades = ne ? [] : nv ?? []; }
       // Cambio 47: asignaciones temporales. Sin el SQL 31, la función no aparece y todo sigue igual.
       { const desde = new Date(Date.now() - 120 * 86400000).toISOString().slice(0, 10);
-        const { data: as, error: ase } = await sb.from("asignaciones").select("*").gte("hasta", desde).order("desde", { ascending: false }).limit(3000);
+        const { data: as, error: ase } = await todasOpc(() => sb.from("asignaciones").select("*").gte("hasta", desde).order("desde", { ascending: false }).order("id"));
         const { data: puede } = ase ? { data: false } : await sb.rpc("can_assign").then((r) => r, () => ({ data: false }));
         out.asig = { available: !ase, lista: as ?? [], puede: !!puede, proyectos: [], personas: [] };
         if (!ase && puede) {
@@ -159,7 +168,7 @@ export function createApi() {
       { const [{ data: cf, error: ce }, { data: uu, error: uue }] = await Promise.all([sb.from("app_config").select("value").eq("key", "avisos").maybeSingle(), sb.from("uno_a_uno").select("*").order("fecha")]);
         out.avisos_config = ce ? null : cf?.value ?? null; out.uno_a_uno = uue ? null : uu ?? []; }
       // Cambio 55: feedback (cada quien el suyo; el admin, todo) y encuesta de la primera semana. Sin el SQL 38, quedan en null y no aparecen.
-      { const [{ data: fb, error: fe }, { data: en, error: ee }] = await Promise.all([sb.from("feedback").select("*").order("created_at", { ascending: false }).limit(2000), sb.from("feedback_encuesta").select("*")]);
+      { const [{ data: fb, error: fe }, { data: en, error: ee }] = await Promise.all([todasOpc(() => sb.from("feedback").select("*").order("created_at", { ascending: false }).order("id")), sb.from("feedback_encuesta").select("*")]);
         out.feedback = fe ? null : fb ?? []; out.feedback_encuesta = ee ? null : en ?? []; }
       // Cambio 56: preparación de reuniones grupales. Sin el SQL 39 no aparece.
       out.prep_grupal = !(await sb.from("preps_grupales").select("id").limit(1)).error;
@@ -289,7 +298,7 @@ export function createApi() {
     async loadTips() {
       try {
         const [lista, lecturas, sinLeer] = await Promise.all([
-          sb.from("tips").select("*").order("created_at", { ascending: false }).limit(1000).then(check),
+          todas(() => sb.from("tips").select("*").order("created_at", { ascending: false }).order("id")),
           this.todasLasFilas(() => sb.from("tip_lecturas").select("*").order("tip_id").order("user_id")),
           this.rpcTodo("tips_sin_leer"),
         ]);
