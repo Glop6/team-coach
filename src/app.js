@@ -15,7 +15,7 @@ import { NovedadesPanel, FichaBamboo, campanaNovedades } from "./novedades.js";
 import { iniciarApp, Franjas, SinConexion, InstalarModal, ponerAtajos, ponerNumero } from "./instalar.js";
 import { AvisosModal, InvitarAvisos, LanzarAvisos, avisosAbiertos, renovarAvisos } from "./avisos.js";
 import { FeedbackBtn, FeedbackModal, FeedbackView, EncuestaModal, campanaFeedback, feedbackNuevos, hayFeedback, usarPantalla, usarEncuesta } from "./feedback.js";
-import { CoverageView, InicioCoverage, MiEquipo } from "./coverage.js";
+import { CoverageView, InicioCoverage, MiEquipo, choquesDe, Exclama, choquesTxt } from "./coverage.js";
 import { ClienteView } from "./coverage_cliente.js";
 import { AreasView, PrioridadesModal } from "./areas.js";
 import { TipsView, tipsPendientes } from "./tips.js";
@@ -2486,6 +2486,7 @@ function Shell({ api, session, onLang }) {
   ];
   const active = route.page.startsWith("coverage") ? "coverage" : isMember ? (["horas", "incidencias", "reuniones", "pendientes", "desarrollo", "notas", "rendimiento", "tips", "pedidos"].includes(route.page) ? route.page : "mi") : { persona: "equipo", reunion: "reuniones", revisar: "reuniones", preparar: "equipo", "preparar-grupo": ["leads", "equipo"].includes(route.id) ? "reuniones" : "equipo", "rendimiento-grupo": "rendimiento", "rendimiento-persona": "rendimiento", "nueva-idea": "ideas", "nuevo-kudo": "incidencias", asignar: "equipo", asignacion: "equipo", prioridades: "equipo", "nuevo-feedback": "equipo", "mis-envios": "equipo" }[route.page] ?? route.page;
 
+  const choques = choquesDe(ctx);   // Cambio 64: el (!) junto a Coverage lleva al primer día con choque
   return html`<${Ctx.Provider} value=${ctx}>
     <div class="shell">
       <aside class=${"side" + (menu ? " open" : "")}>
@@ -2494,7 +2495,8 @@ function Shell({ api, session, onLang }) {
           <button class="icon burger" aria-label=${t("Menú")} onClick=${() => setMenu(!menu)}>☰</button></div>
         <nav>
           ${!isMember && html`<a class=${"nav-new" + (active === "nueva" ? " on" : "")} href="#/nueva">${t("Nueva reunión")}</a>`}
-          ${nav.map(([k, label, badge]) => html`<a class=${active === k ? "on" : ""} href=${"#/" + k}>${label}${badge && html`<span class="badge">${badge}</span>`}</a>`)}
+          ${nav.map(([k, label, badge]) => k === "coverage" && choques.length ? html`<div class="nav-cv"><a class=${active === k ? "on" : ""} href="#/coverage">${label}</a>
+            <a class="nav-choque" href=${"#/coverage/" + choques[0].day} title=${choquesTxt(choques.length)} aria-label=${choquesTxt(choques.length)}><${Exclama} />${choques.length}</a></div>` : html`<a class=${active === k ? "on" : ""} href=${"#/" + k}>${label}${badge && html`<span class="badge">${badge}</span>`}</a>`)}
         </nav>
         <div class="me">
           <span class="small">${profile.email ?? session.user.email}</span>

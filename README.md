@@ -61,6 +61,8 @@ Este repo es público: aquí no van nombres, correos ni datos del equipo. Esos d
    | `44_capacidad_unificada.sql` (después del 43 y antes de publicar `bamboo-sync`, `coach` y la app) | 61 · una sola definición de capacidad y equipos de la vista del cliente | pendiente |
    | `45_subidas_seguras.sql` (después del 44 y antes de publicar la app) | 62 · subidas que no quedan a medias | pendiente |
    | `46_panel_rapido.sql` (después del 45 y antes de publicar `bamboo-sync` y la app; si se repite el 44, hay que repetir este) | 63 · panel rápido, feriado movido dentro del mes y fecha de ingreso desde Bamboo | pendiente |
+   | `47_alerta_coverage.sql` (después del 46 y antes de publicar la app; si se repite el 40, hay que repetir este) | 64 · alerta de choques de coverage con PTO y filtro de equipos para el PTO | pendiente |
+   | `48_horas_aprobadas.sql` (después del 47 y antes de publicar `bamboo-sync` y la app) | 65 · horas aprobadas en Bamboo | pendiente |
 
 3. **Exponer el esquema `perf`** en la API (Settings → API → Exposed schemas).
 4. **Cargar los datos del dashboard** en `perf`: `supabase/carga/LEEME.md`. Los ajustes con nombres del equipo (`app_settings.team_config`) están en un SQL privado.
@@ -105,6 +107,18 @@ Un SQL nuevo lleva el siguiente número libre y empieza con un encabezado que di
 - **Feriado movido:** a un día hábil del mismo mes que no haya pasado, antes o después. Lo valida la base. Si no queda ninguno, se avisa al líder, que decide y puede elegir cualquier día hábil de ese mes.
 - **Versión nueva:** entra sola al abrir la app o al volver después de 10 minutos. Si hay una ventana abierta o algo escrito sin guardar, no recarga y queda el botón "Actualizar".
 - **Fecha de ingreso:** `bamboo-sync` la guarda en `bamboo_ingresos` y se usa cuando en Settings está vacía. La escrita a mano manda. El % de jornada es manual.
+
+## Choques de coverage y filtro de PTO (Cambio 64)
+
+- **Choque:** alguien en coverage, de hoy en adelante, con PTO aprobado ese día. No se guarda: se quita solo al resolverse o si el PTO se cancela en Bamboo (en la siguiente actualización).
+- Lo ven el admin, quienes asignan y el líder del grupo. El líder puede reemplazar o intercambiar solo para resolver el choque de alguien de su grupo.
+- El recordatorio sale 2 días antes, sin sonido (el viernes, si cae en fin de semana). Tarea `coverage-recordatorio`.
+- **Filtro de PTO:** por defecto, los grupos marcados en *Vista para el cliente → Ajustes*. Cuenta el grupo, no las personas sueltas. Si no hay ninguno marcado, no hay filtro y se ve todo. La elección se guarda por usuario en cada dispositivo.
+
+## Horas aprobadas (Cambio 65)
+
+- `bamboo-sync` lee el campo `approved` de cada registro de horas y guarda por persona y mes cuántos hay y cuántos están aprobados (mes en curso y anterior). ✓ solo si están aprobados todos, de cualquier proyecto; el detalle sale al pasar el mouse.
+- La columna y el filtro están en *Horas → Mensual*, y solo en meses con ese dato. Cada quien los ve para la misma gente que ya ve en Horas.
 
 ## Respaldos y exportaciones
 

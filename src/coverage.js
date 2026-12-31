@@ -109,6 +109,34 @@ const respaldoTxt = (ix, x) => (x.respaldo.length ? t("Respaldo disponible: {n}"
 /** Detalle por área (solo quien gestiona): frase completa y, si está baja, quién puede apoyar. */
 const CapDetalle = ({ ix, cap, solo }) => html`<ul class="cv-capdet">${CAPACIDAD.filter((k) => cap[k] && (!solo || solo(cap[k]))).map((k) => html`<li key=${k} class=${cap[k].baja ? "baja" : ""}>${capTxt(k, cap[k])}${cap[k].baja ? html`<div class="small">${respaldoTxt(ix, cap[k])}</div>` : ""}</li>`)}</ul>`;
 
+// ---------------------------------------------------------------------
+// Cambio 64: choques sin resolver (en coverage con PTO aprobado ese día)
+// ---------------------------------------------------------------------
+/** Los que le toca ver a quien usa la app: admin y quienes asignan, todos; un líder, los de su grupo. Salen de los datos: al resolverse, no están. */
+export function choquesDe(ctx) {
+  const { cov, data, me, isAdmin, isMember } = ctx;
+  if (!hayCoverage(ctx)) return [];
+  const todos = isAdmin || cov.puede;
+  if (!todos && isMember) return [];
+  const ix = indice(cov), hoy = today(), yo = me?.person_id;
+  const misGrupos = data.group_leads.filter((l) => l.person_id === yo).map((l) => l.group_id);
+  const mia = (id) => id !== yo && misGrupos.includes(data.people.find((p) => p.id === id)?.group_id);
+  return cov.turnos.filter((x) => x.day >= hoy && ix.conPto(x.person_id, x.day) && (todos || mia(x.person_id)))
+    .map(({ day, person_id }) => ({ day, person_id })).sort((a, b) => a.day.localeCompare(b.day) || ix.completo(a.person_id).localeCompare(ix.completo(b.person_id)));
+}
+export const choquesTxt = (n) => (n === 1 ? t("1 choque sin resolver") : t("{n} choques sin resolver", { n }));
+export const Exclama = () => html`<span class="cv-exc" aria-hidden="true">!</span>`;
+
+/** PTO del calendario: por defecto, solo los grupos de la vista del cliente. Se recuerda por usuario en este dispositivo. */
+function useEquiposPto(ctx) {
+  const clave = "tc-cov-pto-" + ctx.session.user.id;
+  const [todos, setTodos] = useState(() => { try { return localStorage.getItem(clave) === "todos"; } catch (_) { return false; } });
+  const elegir = (v) => { setTodos(v); try { localStorage.setItem(clave, v ? "todos" : "cliente"); } catch (_) {} };
+  const grupos = ctx.cov?.ptoGrupos;
+  const ids = useMemo(() => (grupos && !todos ? new Set(grupos) : null), [grupos, todos]);
+  return { hay: !!grupos, todos, elegir, ve: (id) => !ids || ids.has(id) };
+}
+
 const Foto = ({ p, size = "sm" }) => html`<${Avatar} person=${p} group=${{ color: p?.color ?? "#64748b" }} size=${size} />`;
 const Persona = ({ p, extra }) => html`<span class="cv-persona"><${Foto} p=${p} /><span>${p?.full_name ?? "—"}${extra}</span></span>`;
 
@@ -118,14 +146,15 @@ const Persona = ({ p, extra }) => html`<span class="cv-persona"><${Foto} p=${p} 
 function misDatos(ctx, ix, hoy) {
   const yo = ctx.me?.person_id;
   const mios = [...ix.dias.values()].filter((d) => yo && d.todos.includes(yo)).sort((a, b) => a.day.localeCompare(b.day));
-  return { yo, mios, hoy: ix.dias.get(hoy), proximo: mios.find((d) => d.day > hoy) ?? null, delMes: mios.filter((d) => d.day.startsWith(hoy.slice(0, 7))) };
+  return { yo, mios, hoy: ix.dias.get(hoy), proximo: mios.find((d) => d.day > hoy) ?? null, choque: mios.some((d) => d.day >= hoy && ix.conPto(yo, d.day)), delMes: mios.filter((d) => d.day.startsWith(hoy.slice(0, 7))) };
 }
 const cuandoTxt = (d, hoy) => (d === sumar(hoy, 1) ? t("Mañana") : diaCorto(d));
 
 function TarjetaProximo({ m, hoy }) {
   return html`<div class="cv-card"><span class="cv-k">${t("Tu próximo coverage")}</span>
     ${m.proximo ? html`<strong>${cuandoTxt(m.proximo.day, hoy)}</strong><span class="small muted">${m.proximo.ic === m.yo ? t("Eres el IC") : t("En coverage")}</span>`
-      : html`<strong class="muted">—</strong><span class="small muted">${t("No tienes coverage programado")}</span>`}</div>`;
+      : html`<strong class="muted">—</strong><span class="small muted">${t("No tienes coverage programado")}</span>`}
+    ${m.choque && html`<span class="small cv-mi-choque"><${Exclama} />${t("Tienes PTO un día de coverage; tu lead lo va a reasignar")}</span>`}</div>`;
 }
 
 function Tarjetas({ ix, hoy }) {
@@ -242,13 +271,21 @@ export function CoverageView({ id }) {
   const [mios, setMios] = useState(false);
   const [modal, setModal] = useState(null);
   useEffect(() => { if (valido) { setMes(id.slice(0, 7)); setDia(id); } }, [id]);
+  // Cambio 64: al cerrar un día la dirección cambia sin avisar a la ruta; así, el mismo enlace vuelve a abrirlo
+  useEffect(() => {
+    const f = () => { const d = location.hash.match(/^#\/coverage\/(\d{4}-\d{2}-\d{2})$/)?.[1]; if (d) { setMes(d.slice(0, 7)); setDia(d); } };
+    addEventListener("hashchange", f);
+    return () => removeEventListener("hashchange", f);
+  }, []);
+  const pto = useEquiposPto(ctx);
   if (!cov) return html`<section class="page"><${Busy} /></section>`;
   if (!cov.available) return html`<section class="page narrow"><h1>Coverage</h1><p class="warn mt">${ctx.isAdmin ? t("Falta correr 40_coverage.sql en Supabase.") : t("Coverage todavía no está disponible.")}</p></section>`;
-  const ix = indice(cov), yo = ctx.me?.person_id;
+  const ix = indice(cov), yo = ctx.me?.person_id, choques = choquesDe(ctx);
   const cerrar = () => { setDia(null); if (valido) history.replaceState(null, "", "#/coverage"); };
   return html`<section class="page cv">
     <header class="page-head"><div><h1>Coverage</h1><p class="muted">${t("Quién cubre cada día, quién está fuera y con cuánta gente contamos.")}</p></div>
       ${cov.puede && html`<div class="row"><button class="primary" onClick=${() => setModal("carga")}>${t("Cargar Excel")}</button><a class="btn" href="#/coverage-areas">${t("Tabla de áreas")}</a><a class="btn" href="#/coverage-cliente">${t("Vista para el cliente")}</a></div>`}</header>
+    ${choques.length > 0 && html`<p class="small cv-choques"><${Exclama} /><span>${choquesTxt(choques.length)}:</span>${[...new Set(choques.map((c) => c.day))].map((d) => html`<a key=${d} href=${"#/coverage/" + d}>${diaCorto(d)}</a>`)}</p>`}
     <${Tarjetas} ix=${ix} hoy=${hoy} />
     <${MisFeriados} />
     <${MiDailyConPto} />
@@ -256,23 +293,23 @@ export function CoverageView({ id }) {
       <div class="cv-nav"><button aria-label=${t("Mes anterior")} disabled=${mes <= cov.desde.slice(0, 7)} onClick=${() => setMes(sumarMes(mes, -1))}>‹</button>
         <h2>${mesTxt(mes)}</h2><button aria-label=${t("Mes siguiente")} disabled=${mes >= cov.hasta.slice(0, 7)} onClick=${() => setMes(sumarMes(mes, 1))}>›</button>
         <button onClick=${() => setMes(hoy.slice(0, 7))}>${t("Hoy")}</button></div>
-      <div class="cv-filtros" role="group" aria-label=${t("Mostrar")}>${[["coverage", "Coverage"], ["pto", "PTO"], ["feriados", t("Feriados")]].map(([k, l]) => html`<button key=${k} class=${"cv-f" + (ver[k] ? " on" : "")} aria-pressed=${ver[k]} onClick=${() => setVer({ ...ver, [k]: !ver[k] })}>${l}</button>`)}
+      <div class="cv-filtros" role="group" aria-label=${t("Mostrar")}>${[["coverage", "Coverage"], ["pto", "PTO"], ["feriados", t("Feriados")]].map(([k, l]) => html`<button key=${k} class=${"cv-f" + (ver[k] ? " on" : "")} aria-pressed=${ver[k]} onClick=${() => setVer({ ...ver, [k]: !ver[k] })}>${l}</button>${k === "pto" && pto.hay && html`<select class="cv-equipos" aria-label=${t("Equipos que se ven en PTO")} title=${t("Equipos que se ven en PTO")} value=${pto.todos ? "todos" : "cliente"} onChange=${(e) => pto.elegir(e.target.value === "todos")}><option value="cliente">${t("PTO: equipos del cliente")}</option><option value="todos">${t("Ver todos los equipos")}</option></select>`}`)}
         ${yo && html`<button class=${"cv-f" + (mios ? " on" : "")} aria-pressed=${mios} onClick=${() => setMios(!mios)}>${t("Solo mis días")}</button>`}</div>
     </div>
-    <${Calendario} ix=${ix} mes=${mes} hoy=${hoy} ver=${ver} mios=${mios} onDia=${setDia} />
+    <${Calendario} ix=${ix} mes=${mes} hoy=${hoy} ver=${ver} mios=${mios} vePto=${pto.ve} choques=${choques} onDia=${setDia} />
     <div class="cv-leyenda small muted"><span><i class="ic"></i>${t("IC: persona a cargo ese día")}</span><span><i class="mia"></i>${t("Tus días")}</span><span><i class="hoy"></i>${t("Hoy")}</span><span><i class="fer"></i>${t("Feriado en Bolivia (hay coverage)")}</span><span><i class="sin"></i>${t("Sin coverage")}</span>${ver.pto && html`<span><i class="pto"></i>PTO</span>`}</div>
     <${FeriadosDelGrupo} mes=${mes} />
     <${CapacidadMes} ix=${ix} mes=${mes} hoy=${hoy} onDia=${setDia} />
     <${Rotacion} onCargar=${() => setModal("dailies")} />
     ${cov.puede && html`<${Registro} />`}
-    ${dia && html`<${DetalleDia} day=${dia} onClose=${cerrar} />`}
+    ${dia && html`<${DetalleDia} day=${dia} vePto=${pto.ve} onClose=${cerrar} />`}
     ${modal === "carga" && html`<${CargaCoverage} onClose=${() => setModal(null)} onMes=${setMes} />`}
     ${modal === "dailies" && html`<${CargaDailies} onClose=${() => setModal(null)} />`}
   </section>`;
 }
 
 const MAX_FOTOS = 5;
-function Calendario({ ix, mes, hoy, ver, mios, onDia }) {
+function Calendario({ ix, mes, hoy, ver, mios, vePto, choques, onDia }) {
   const yo = useApp().me?.person_id;
   const dias = habilesDe(mes);
   const hueco = diaSemana(dias[0]);
@@ -285,7 +322,7 @@ function Calendario({ ix, mes, hoy, ver, mios, onDia }) {
     ${semanas.map((s, i) => html`<div class=${"cv-sem" + (visibles(s).length ? "" : " vacia")} key=${s.l}>
       <h3 class="cv-sem-t">${t("Semana del {d}", { d: fmtDate(s.dias[0]) })}</h3>
       ${i === 0 && Array.from({ length: hueco }, () => html`<span class="cv-hueco"></span>`)}
-      ${s.dias.map((d) => html`<${Celda} key=${d} ix=${ix} d=${d} hoy=${hoy} ver=${ver} yo=${yo} atenuado=${mios && !ix.enCoverage(yo, d)} onDia=${onDia} />`)}
+      ${s.dias.map((d) => html`<${Celda} key=${d} ix=${ix} d=${d} hoy=${hoy} ver=${ver} yo=${yo} atenuado=${mios && !ix.enCoverage(yo, d)} vePto=${vePto} choque=${choques.some((c) => c.day === d)} onDia=${onDia} />`)}
     </div>`)}
   </div>`;
 }
@@ -294,16 +331,17 @@ function feriadoDelDia(ctx, d) {
   return (ctx.bamboo?.rules?.holidays ?? []).filter((x) => x.country === "bolivia" && x.day === d);
 }
 
-function Celda({ ix, d, hoy, ver, yo, atenuado, onDia }) {
+function Celda({ ix, d, hoy, ver, yo, atenuado, vePto, choque, onDia }) {
   const ctx = useApp();
   const x = ix.dias.get(d);
   const n = x?.todos.length ?? 0, mia = !!yo && !!x?.todos.includes(yo), sin = !!x && !n;
   const otras = (x?.personas ?? []).filter((id) => id !== yo);
-  const fuera = [...(ix.fuera.get(d)?.keys() ?? [])];
+  const fuera = [...(ix.fuera.get(d)?.keys() ?? [])].filter(vePto);
   const fer = feriadoDelDia(ctx, d);
   const movidos = [...(ix.feriados.get(d)?.values() ?? [])].filter((f) => f.move_id && !ix.enCoverage(f.person_id, d));
-  const etiqueta = [diaTxt(d), n ? t("{n} personas", { n }) : t("Sin coverage"), x?.ic && t("IC: {n}", { n: ix.completo(x.ic) }), mia && t("Estás en coverage")].filter(Boolean).join(". ");
-  return html`<button class=${"cv-dia" + (d === hoy ? " hoy" : "") + (d < hoy ? " pasado" : "") + (mia && ver.coverage ? " mia" : "") + (sin && ver.coverage ? " sin" : "") + (atenuado ? " atenuado" : "")} aria-label=${etiqueta} onClick=${() => onDia(d)}>
+  const etiqueta = [diaTxt(d), n ? t("{n} personas", { n }) : t("Sin coverage"), x?.ic && t("IC: {n}", { n: ix.completo(x.ic) }), mia && t("Estás en coverage"), choque && t("Choque con PTO sin resolver")].filter(Boolean).join(". ");
+  return html`<button class=${"cv-dia" + (d === hoy ? " hoy" : "") + (d < hoy ? " pasado" : "") + (mia && ver.coverage ? " mia" : "") + (sin && ver.coverage ? " sin" : "") + (atenuado ? " atenuado" : "") + (choque ? " choque" : "")} aria-label=${etiqueta} onClick=${() => onDia(d)}>
+    ${choque && html`<span class="cv-exc-dia" title=${t("Choque con PTO sin resolver")}><${Exclama} /></span>`}
     <span class="cv-num"><b>${Number(d.slice(8))}</b><span class="cv-dow">${fecha(d, { weekday: "short" })}</span>${d === hoy && html`<span class="cv-hoy">${t("Hoy")}</span>`}
       ${ver.feriados && fer.length > 0 && html`<span class="cv-fer" title=${fer.map((f) => f.name + (f.region ? ` (${f.region})` : "")).join(", ")}>${t("Feriado BO")}</span>`}</span>
     ${ver.coverage && (n ? html`${x.ic && html`<span class=${"cv-ic" + (x.ic === yo ? " yo" : "")}>IC ${x.ic === yo ? t("Tú") : ix.corto(x.ic)}</span>`}
@@ -318,25 +356,28 @@ function Celda({ ix, d, hoy, ver, yo, atenuado, onDia }) {
 // ---------------------------------------------------------------------
 // Detalle del día y cambios
 // ---------------------------------------------------------------------
-function DetalleDia({ day, onClose }) {
+function DetalleDia({ day, vePto, onClose }) {
   const ctx = useApp();
   const { cov } = ctx;
   const ix = indice(cov), x = ix.dias.get(day), yo = ctx.me?.person_id;
   const [cambio, setCambio] = useState(null);   // { tipo: "intercambiar" | "reemplazar" | "ic", persona }
   const meta = ix.metas.get(day), n = x?.todos.length ?? 0;
-  const fuera = [...(ix.fuera.get(day)?.values() ?? [])];
+  const fuera = [...(ix.fuera.get(day)?.values() ?? [])].filter((f) => vePto(f.person_id));
+  const choques = choquesDe(ctx).filter((c) => c.day === day).map((c) => c.person_id);   // Cambio 64
   const cap = capacidad(ix, day, umbralDe(ctx));
   const fer = feriadoDelDia(ctx, day);
   const orden = x ? [x.ic, ...x.personas].filter(Boolean) : [];
   return html`<${Modal} title=${diaTxt(day)} onClose=${onClose}>
     ${fer.map((f) => html`<p class="small"><span class="cv-fer">${t("Feriado BO")}</span> ${f.name}${f.region ? ` · ${f.region}` : ""}</p>`)}
     ${cov.puede && meta !== undefined && html`<p class=${"cv-meta" + (meta === n ? " ok" : " mal")}><b>${t("Meta {m} / Asignados {n}", { m: meta, n })}</b>${meta !== n ? " · " + difTxt(meta - n) : " ✓"}</p>`}
+    ${!cambio && choques.map((id) => html`<div class="cv-choque-dia" key=${id}><span><${Exclama} />${t("{n} está en coverage, pero tiene PTO aprobado", { n: ix.completo(id) })}</span>
+      <span class="cv-acc"><button class="small" onClick=${() => setCambio({ tipo: "reemplazar", persona: id })}>${t("Reemplazar")}</button><button class="small" onClick=${() => setCambio({ tipo: "intercambiar", persona: id })}>${t("Intercambiar")}</button></span></div>`)}
     ${cambio ? html`<${Cambio} key=${cambio.tipo + cambio.persona} day=${day} ...${cambio} onClose=${() => setCambio(null)} />`
       : n ? html`<ul class="cv-lista">${orden.map((id) => {
           const pto = ix.conPto(id, day), f = ix.feriadoDe(id, day);
           return html`<li key=${id} class=${id === yo ? "yo" : ""}><${Persona} p=${ix.gente.get(id)} extra=${html`${id === yo ? ` (${t("Tú")})` : ""} ${id === x.ic && html`<span class="cv-ic">IC</span>`}
               ${pto && html` <span class="pill hb-bad">PTO${Number(pto.ausente) < 1 ? " ½" : ""}</span>`}${f && html` <span class="pill hb-warn">${t("en su feriado")}</span>`}`} />
-            ${cov.puede && html`<span class="cv-acc"><button class="small" onClick=${() => setCambio({ tipo: "intercambiar", persona: id })}>${t("Intercambiar")}</button><button class="small" onClick=${() => setCambio({ tipo: "reemplazar", persona: id })}>${id === x.ic ? t("Cambiar IC") : t("Reemplazar")}</button></span>`}</li>`; })}</ul>`
+            ${cov.puede && !choques.includes(id) && html`<span class="cv-acc"><button class="small" onClick=${() => setCambio({ tipo: "intercambiar", persona: id })}>${t("Intercambiar")}</button><button class="small" onClick=${() => setCambio({ tipo: "reemplazar", persona: id })}>${id === x.ic ? t("Cambiar IC") : t("Reemplazar")}</button></span>`}</li>`; })}</ul>`
       : html`<${Empty}>${x?.motivo ? t("Sin coverage: {m}", { m: x.motivo }) : t("Sin coverage cargado para este día.")}<//>`}
     ${!cambio && html`${fuera.length > 0 && html`<h3 class="mt">${t("Fuera ese día")}</h3><ul class="cv-lista">${fuera.map((f) => html`<li key=${f.person_id}><${Persona} p=${ix.gente.get(f.person_id)} /><span class="small muted">PTO${Number(f.ausente) < 1 ? ` · ${t("medio día")}` : ""}${f.tardio ? html` <span class="pill hb-warn">${t("tardío")}</span>` : ""}</span></li>`)}</ul>`}
       ${Object.keys(cap).length > 0 && html`<h3 class="mt">${t("Personas disponibles")}</h3>${ix.areas.size ? html`<${CapDetalle} ix=${ix} cap=${cap} />` : html`<div class="pulse">${CAPACIDAD.filter((k) => cap[k]).map((k) => html`<span key=${k} class=${"pulse-item" + (cap[k].baja ? " alert" : "")}>${proyectoTxt(k)} <strong>${num(cap[k].disp)}</strong>/${cap[k].total}</span>`)}</div>`}`}`}
@@ -372,7 +413,8 @@ function Cambio({ day, tipo, persona, onClose }) {
       ${opciones.map((id) => html`<option value=${id}>${ix.completo(id)}${inter && ix.dias.get(diaB).ic === id ? " (IC)" : ""}${!inter && x.personas.includes(id) ? ` (${t("ya está ese día")})` : ""}${ix.conPto(id, day) ? " · PTO" : ""}</option>`)}</select></label>`}
     ${otra && inter && html`<p>${t("{a} pasa al {d2} y {b} al {d1}.", { a: ix.corto(persona), b: ix.corto(otra), d1: diaCorto(day), d2: diaCorto(diaB) })}</p>`}
     ${choques.map(([id, d]) => html`<p class="warn">${t("{n} tiene PTO aprobado el {d}.", { n: ix.completo(id), d: diaCorto(d) })}</p>`)}
-    ${choques.length > 0 && html`<label class="check"><input type="checkbox" checked=${igual} onChange=${(e) => setIgual(e.target.checked)} /> ${t("Guardar de todos modos")}</label>`}
+    ${!inter && otra && x.personas.includes(otra) && ix.conPto(persona, day) && html`<p class="warn">${t("{n} deja de ser el IC, pero sigue en coverage ese día con PTO. Para resolver el choque, elige a alguien que no esté ese día.", { n: ix.completo(persona) })}</p>`}
+    ${choques.length > 0 && cov.puede && html`<label class="check"><input type="checkbox" checked=${igual} onChange=${(e) => setIgual(e.target.checked)} /> ${t("Guardar de todos modos")}</label>`}
     ${feriados.map(([id, d]) => html`<p class="small muted">${t("El {d} es feriado de {n}: le pediremos elegir otro día del mes.", { n: ix.completo(id), d: diaCorto(d) })}</p>`)}
     <div class="row end"><button onClick=${onClose}>${t("Volver")}</button><button class="primary" disabled=${!otra || busy || (choques.length > 0 && !igual)} onClick=${guardar}>${t("Guardar cambio")}</button></div>
   </div>`;

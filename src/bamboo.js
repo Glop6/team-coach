@@ -149,8 +149,12 @@ export function indexBamboo(bb) {
   }
   for (const l of hijos.values()) l.sort((a, b) => a.full_name.localeCompare(b.full_name));
   const by = (arr) => { const m = new Map(); for (const x of arr ?? []) { if (!m.has(x.bamboo_id)) m.set(x.bamboo_id, []); m.get(x.bamboo_id).push(x); } return m; };
-  return { emps, days, hijos, goals: by(bb.goals), training: by(bb.training), pto: new Map((bb.pto ?? []).map((p) => [p.bamboo_id, p])) };
+  const aprob = new Map((bb.aprobacion ?? []).map((a) => [a.bamboo_id + "|" + a.mes.slice(0, 7), a]));   // Cambio 65
+  return { emps, days, hijos, aprob, mesesAprob: new Set((bb.aprobacion ?? []).map((a) => a.mes.slice(0, 7))), goals: by(bb.goals), training: by(bb.training), pto: new Map((bb.pto ?? []).map((p) => [p.bamboo_id, p])) };
 }
+
+/** Cambio 65: el mes está aprobado si la persona tiene horas y todos sus registros lo están en Bamboo. */
+export const mesAprobado = (ix, id, mes) => { const a = ix.aprob.get(id + "|" + mes); return !!a && a.registros > 0 && a.aprobados === a.registros; };
 
 /** Bloques: "Mis reportes directos" y un bloque por cada líder debajo (con su cadena), en orden jerárquico. */
 export function grupos(ix, raiz) {
@@ -195,6 +199,7 @@ export function HorasView() {
   const [q, setQ] = useState("");
   const [soloAlertas, setSoloAlertas] = useState(false);
   const [mesCompleto, setMesCompleto] = useState(false);
+  const [sinAprobar, setSinAprobar] = useState(false);
   const ix = useMemo(() => (bamboo?.available ? indexBamboo(bamboo) : null), [bamboo]);
 
   if (!bamboo) return html`<section class="page"><${Busy} /></section>`;
@@ -229,10 +234,11 @@ export function HorasView() {
         <input class="search" type="search" placeholder=${t("Buscar persona")} value=${q} onInput=${(e) => setQ(e.target.value)} aria-label=${t("Buscar persona")} />
         ${tab === "mes" && finDeMes(mes) >= hoy && html`<label class="check small" title=${t("Para el cierre de mes: cuenta todos los días del mes, también los que todavía no vencen.")}><input type="checkbox" checked=${mesCompleto} onChange=${(e) => setMesCompleto(e.target.checked)} />${t("Verificar mes completo")}</label>`}
         ${(tab === "semana" || tab === "mes") && html`<label class="check small"><input type="checkbox" checked=${soloAlertas} onChange=${(e) => setSoloAlertas(e.target.checked)} />${t("Solo con alertas")}</label>`}
+        ${tab === "mes" && ix.mesesAprob.has(mes.slice(0, 7)) && html`<label class="check small"><input type="checkbox" checked=${sinAprobar} onChange=${(e) => setSinAprobar(e.target.checked)} />${t("Solo sin aprobar")}</label>`}
       </div>
     </div>
     ${tab === "semana" && html`<${Periodo} ix=${ix} gs=${gs} personas=${personas} match=${match} soloAlertas=${soloAlertas} modo="semana" ini=${lunes} setIni=${setLunes} />`}
-    ${tab === "mes" && html`<${Periodo} ix=${ix} gs=${gs} personas=${personas} match=${match} soloAlertas=${soloAlertas} modo="mes" ini=${mes} setIni=${setMes} completo=${mesCompleto && finDeMes(mes) >= hoy} />`}
+    ${tab === "mes" && html`<${Periodo} ix=${ix} gs=${gs} personas=${personas} match=${match} soloAlertas=${soloAlertas} modo="mes" ini=${mes} setIni=${setMes} sinAprobar=${sinAprobar} completo=${mesCompleto && finDeMes(mes) >= hoy} />`}
     ${tab === "dev" && html`<${Desarrollo} ix=${ix} gs=${gs} match=${match} />`}
     ${tab === "vac" && html`<${Vacaciones} ix=${ix} gs=${gs} match=${match} />`}
   </section>`;
@@ -274,7 +280,7 @@ export function verMesCompleto(ix, mes) {
   return { ...ix, days };
 }
 
-function Periodo({ ix: ixBase, gs, personas, match, soloAlertas, modo, ini, setIni, completo }) {
+function Periodo({ ix: ixBase, gs, personas, match, soloAlertas, sinAprobar, modo, ini, setIni, completo }) {
   const hoy = hoyLocal();
   const corte = completo ? finDeMes(ini) : hoy;           // hasta hoy, o el mes completo
   const ix = useMemo(() => (completo ? verMesCompleto(ixBase, ini.slice(0, 7)) : ixBase), [ixBase, completo, ini]);
@@ -286,6 +292,7 @@ function Periodo({ ix: ixBase, gs, personas, match, soloAlertas, modo, ini, setI
   const diasDe = (id) => pasados.map((d) => ix.days.get(id)?.get(d)).filter(Boolean);
   const res = new Map(ids.map((id) => [id, resumir(diasDe(id))]));
   const conDatos = ids.filter((id) => diasDe(id).length);
+  const mesAp = modo === "mes" && ix.mesesAprob.has(ini.slice(0, 7)) ? ini.slice(0, 7) : null;   // Cambio 65: null = sin datos de aprobación de ese mes
   const minDia = [...ix.days.values()].flatMap((m) => [...m.keys()]).sort()[0] ?? hoy;
 
   const nav = modo === "semana"
@@ -320,9 +327,9 @@ function Periodo({ ix: ixBase, gs, personas, match, soloAlertas, modo, ini, setI
     <${Leyenda} mes=${modo === "mes"} />
     ${!conDatos.length && html`<${Empty}>${t("No hay datos de Bamboo para este período.")}<//>`}
     ${conDatos.length > 0 && gs.map((g, i) => {
-      const ms = g.miembros.filter((e) => res.get(e.bamboo_id) && diasDe(e.bamboo_id).length && match(e) && (!soloAlertas || res.get(e.bamboo_id).pendiente || res.get(e.bamboo_id).de_mas));
+      const ms = g.miembros.filter((e) => res.get(e.bamboo_id) && diasDe(e.bamboo_id).length && match(e) && (!soloAlertas || res.get(e.bamboo_id).pendiente || res.get(e.bamboo_id).de_mas) && !(mesAp && sinAprobar && mesAprobado(ix, e.bamboo_id, mesAp)));
       if (!ms.length) return null;
-      return html`<${Grupo} key=${g.nombre + i} g=${g} ms=${ms} res=${res} cols=${cols} ix=${ix} modo=${modo} pasados=${pasados} corte=${corte} />`;
+      return html`<${Grupo} key=${g.nombre + i} g=${g} ms=${ms} res=${res} cols=${cols} ix=${ix} modo=${modo} mesAp=${mesAp} pasados=${pasados} corte=${corte} />`;
     })}
   </div>`;
 }
@@ -334,7 +341,7 @@ function Leyenda({ mes }) {
     <span><i class="sw nt"></i>${t("con comentario")}</span>${mes && html`<span>${t("F feriado · P PTO · + de más")}</span>`}</div>`;
 }
 
-function Grupo({ g, ms, res, cols: todas, ix, modo, pasados, corte }) {
+function Grupo({ g, ms, res, cols: todas, ix, modo, mesAp, pasados, corte }) {
   // Sáb/dom solo si alguien de este equipo tiene registro ese día
   const cols = todas.filter((d) => weekday(d) < 5 || ms.some((e) => ix.days.get(e.bamboo_id)?.has(d)));
   const rs = ms.map((e) => res.get(e.bamboo_id));
@@ -360,8 +367,8 @@ function Grupo({ g, ms, res, cols: todas, ix, modo, pasados, corte }) {
     <div class="hb-scroll">
       <table class=${"tbl hb-tbl " + (modo === "mes" ? "mes" : "sem")}>
         <thead><tr><th>${t("Persona")}</th>${cols.map((d) => html`<th class="d">${modo === "mes" ? html`${Number(d.slice(8))}<br /><span class="muted">${DIAS()[weekday(d)][0]}</span>` : html`${DIAS()[weekday(d)]}<br /><span class="muted">${Number(d.slice(8))}</span>`}</th>`)}
-          <th class="right">${t("Horas")}</th><th class="right">%</th><th>${t("Estado")}</th></tr></thead>
-        <tbody>${orden.map((e) => html`<${Fila} key=${e.bamboo_id} e=${e} r=${res.get(e.bamboo_id)} cols=${cols} ix=${ix} modo=${modo} pasados=${pasados} corte=${corte} />`)}</tbody>
+          <th class="right">${t("Horas")}</th><th class="right">%</th><th>${t("Estado")}</th>${mesAp && html`<th class="hb-apr">${t("Aprobado")}</th>`}</tr></thead>
+        <tbody>${orden.map((e) => html`<${Fila} key=${e.bamboo_id} e=${e} r=${res.get(e.bamboo_id)} cols=${cols} ix=${ix} modo=${modo} mesAp=${mesAp} pasados=${pasados} corte=${corte} />`)}</tbody>
       </table>
     </div>
   </details>`;
@@ -383,7 +390,12 @@ export function fechasMencionadas(texto, ref) {
   return [...out].filter((d) => Number(d.slice(8, 10)) >= 1 && Number(d.slice(8, 10)) <= 31).sort();
 }
 
-function Fila({ e, r, cols, ix, modo, pasados, corte }) {
+function Aprobado({ a, ok }) {
+  const txt = !a?.registros ? t("Sin horas registradas en Bamboo este mes") : ok ? t("Horas del mes aprobadas en Bamboo") : t("{a} de {n} registros aprobados en Bamboo", { a: a.aprobados, n: a.registros });
+  return html`<td class="hb-apr" title=${txt}><span role="img" aria-label=${txt} class=${ok ? "si" : "muted"}>${ok ? "✓" : "—"}</span></td>`;
+}
+
+function Fila({ e, r, cols, ix, modo, mesAp, pasados, corte }) {
   const [open, setOpen] = useState(false);
   const { idx } = useApp();
   const dm = ix.days.get(e.bamboo_id) ?? new Map();
@@ -404,8 +416,9 @@ function Fila({ e, r, cols, ix, modo, pasados, corte }) {
       <td class="right nowrap">${fmtH(r.reg)}<span class="muted">/${fmtH(r.esp)}h</span>${r.adic > 0 && html`<div class="small adx">+${fmtH(r.adic)}h ${t("adic.")}</div>`}</td>
       <td class="right"><b class=${"hb-pct " + tono(r.pct, r.pendiente)}>${Math.floor(r.pct)}%</b></td>
       <td><${Pill} r=${r} /></td>
+      ${mesAp && html`<${Aprobado} a=${ix.aprob.get(e.bamboo_id + "|" + mesAp)} ok=${mesAprobado(ix, e.bamboo_id, mesAp)} />`}
     </tr>
-    ${open && html`<tr class="hb-detail"><td colspan=${cols.length + 4}>
+    ${open && html`<tr class="hb-detail"><td colspan=${cols.length + 4 + (mesAp ? 1 : 0)}>
       <div class="hb-det">
         ${obs.map((o) => html`<p class=${"hb-o " + o.tipo}><span class="pill">${t(o.fuente)}${o.fuente === "IA" && o._f.length ? " · " + o._f.filter((f) => enRango.has(f)).map(mini).join(", ") : ""}</span> <${Tx} s=${srv(o.texto)} /></p>`)}
         ${corr.map((d) => html`<p class="hb-o info"><span class="pill">${t("Corregido")}</span> ${t("{d}: antes {s} ({h}h, visto {f}); ahora {a}.", { d: mini(d.day), s: t(ESTADO_TXT[d.before_state.state] ?? ""), h: fmtH(d.before_state.hours ?? 0), f: d.before_state.seen ? mini(d.before_state.seen) : "—", a: t(ESTADO_TXT[estado(d)] ?? "") })}</p>`)}
