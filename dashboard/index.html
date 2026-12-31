@@ -8,9 +8,9 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <title>Performance Panel — CodeRoad Internal</title>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.5.1/chart.umd.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<!-- Cambio 63: libraries served with the page, with a fixed version. The Excel one is loaded only when it is needed (cargarXlsx). -->
+<script src="vendor/chart-4.5.1.umd.min.js"></script>
+<script src="vendor/supabase-2.45.4.js"></script>
 <style>
   :root{
     --bg:#F5F6F8; --surface:#FFFFFF; --surface-2:#F0F1F4;
@@ -665,7 +665,11 @@ const QA_CATEGORY_TAXONOMY = [
 // This page only adds up the days it needs. Utilization = production + support hours / available hours; reworks apart.
 let PEOPLE_SETTINGS = {};       // ownerKey -> {hireDate, capacityPct, …}: perf.app_settings "owner_people_settings" (admin only)
 let AJUSTES_LOCALES = null;     // what this browser had saved before Cambio 61, until it is moved to the database
-function getPersonSettings(ownerKey){ return { hireDate:null, capacityPct:100, ...PEOPLE_SETTINGS[ownerKey] }; }
+let INGRESO_BAMBOO = new Map(); // Cambio 63: ownerKey -> hire date in Bamboo (admin only). Used when the one in Settings is empty
+function getPersonSettings(ownerKey){
+  const ps = { hireDate:null, capacityPct:100, ...PEOPLE_SETTINGS[ownerKey] };
+  return !ps.hireDate && INGRESO_BAMBOO.has(ownerKey) ? { ...ps, hireDate: INGRESO_BAMBOO.get(ownerKey), deBamboo: true } : ps;
+}
 
 let DISPON = null;              // { desde, horasDia, ptoDesde, personas: [{claves, teorica, neta, conBamboo, sinFeriados}] }
 let DISPON_ERROR = '';
@@ -675,20 +679,17 @@ const horasDia = () => DISPON ? DISPON.horasDia : HORAS_DIA_BASE;
 const ymdLocal = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 const diaUtc = ymd => Date.parse(ymd + 'T00:00:00Z') / 86400000;
 function usarDisponibilidad(d){
-  DISPON = d; DISPON_POR_CLAVE = new Map(); ULTIMO_DIA = null;
+  DISPON = d; DISPON_POR_CLAVE = new Map();
   if(!d) return;
   const acumular = a => { const out = [0]; a.forEach(x => out.push(out[out.length-1] + Number(x))); return out; };
   d.personas.forEach(p => { const x = { ...p, teoricaAc: acumular(p.teorica), netaAc: acumular(p.neta) }; p.claves.forEach(k => DISPON_POR_CLAVE.set(normKey(k), x)); });
 }
 // Last day with data loaded (never after today): the current month is measured up to here, as in the 1:1
-let ULTIMO_DIA = null, ULTIMO_DIA_N = -1;
-function ultimoDiaConDatos(){
-  const n = Object.keys(STORE).length;
-  if(ULTIMO_DIA && n === ULTIMO_DIA_N) return ULTIMO_DIA;
+function ultimoDiaConDatos(){ return unaVez('ultimoDia', calcularUltimoDia); }
+function calcularUltimoDia(){
   const hoy = ymdLocal(new Date()); let max = '';
   Object.values(STORE).forEach(r => { if(r.date){ const d = ymdLocal(r.date); if(d > max && d <= hoy) max = d; } });
-  ULTIMO_DIA_N = n;
-  return ULTIMO_DIA = max || hoy;
+  return max || hoy;
 }
 // Days (with fractions) a person has available between two dates. teorica = without subtracting PTO and holidays.
 function diasDisponibles(ownerKey, desde, hasta, teorica){
@@ -714,17 +715,29 @@ function horasDisponiblesMeses(ownerKey, meses, teorica){
 // Minutes that count for utilization: production (other projects included) and support. Reworks only if the Capacity check asks for them.
 function minutosUtiles(r, conReworks){ return tieneLoe(r) && (conReworks || categoriaDe(r) !== 'rework') ? r.loe : 0; }
 const pctRework = h => { const t = h.produccion + h.soporte + h.rework; return t ? h.rework / t * 100 : 0; };
-async function cargarDisponibilidad(){
+async function cargarDisponibilidad(inicio = LOADED_FROM){
   if(!sb) return;
-  let min = '';
-  Object.values(STORE).forEach(r => { if(r.date){ const d = ymdLocal(r.date); if(!min || d < min) min = d; } });
+  let min = inicio ? ymdLocal(inicio) : '';
+  if(!inicio) Object.values(STORE).forEach(r => { if(r.date){ const d = ymdLocal(r.date); if(!min || d < min) min = d; } });
   const hoy = new Date(), tope = ymdLocal(new Date(hoy.getFullYear()-5, 0, 1));
   const desde = (!min || min < tope ? (min ? tope : ymdLocal(new Date(hoy.getFullYear(), 0, 1))) : min).slice(0,7) + '-01';
+  const areasP = Promise.resolve(sb.schema('public').rpc('areas_primarias')).catch(e=>({ error: e }));
   const { data, error } = await sb.rpc('disponibilidad', { p_desde: desde, p_hasta: ymdLocal(new Date(hoy.getFullYear(), hoy.getMonth()+1, 0)) });
   if(error){ DISPON_ERROR = errText(error); console.error('Availability not loaded', error); return; }
   DISPON_ERROR = '';
+  const ar = await areasP; if(ar.error) console.error('Areas table not loaded', ar.error);
+  const areas = new Map((ar.data || []).map(x => [x.person_id, x.claves]));
   usarDisponibilidad({ desde, horasDia: data.length ? Number(data[0].horas_dia) : HORAS_DIA_BASE, ptoDesde: data.length ? data[0].pto_desde : null,
-    personas: data.map(x => ({ claves: x.claves, teorica: x.teorica.map(Number), neta: x.neta.map(Number), conBamboo: x.con_bamboo, sinFeriados: x.sin_feriados })) });
+    personas: data.map(x => ({ claves: x.claves, teorica: x.teorica.map(Number), neta: x.neta.map(Number), conBamboo: x.con_bamboo, sinFeriados: x.sin_feriados, areas: areas.get(x.tc_person_id) || null })) });
+}
+// Cambio 63: leads who do cases count in the capacity of their group, like anyone else. The one place that decides it, for
+// Capacity and By Groups: a lead stays out only if their Primary Area in Team Coach's areas table is just Lead or Reports.
+const AREAS_SIN_CAPACIDAD = new Set(['lead', 'rep']);   // same as SIN_CAPACIDAD in src/areas_archivo.js
+function esLider(key){ return LEADERSHIP.has(key) || Object.values(TEAM_GROUPS).some(g => g.leader === key); }
+function cuentaEnCapacidad(key){
+  if(!esLider(key)) return true;
+  const areas = (DISPON_POR_CLAVE.get(key) || {}).areas;
+  return !areas || !areas.length || areas.some(k => !AREAS_SIN_CAPACIDAD.has(k));
 }
 // What is missing for the numbers to be complete, for the people and months on screen
 function avisosDisponibilidad(claves, meses){
@@ -761,7 +774,7 @@ let filters = { project:[], system:[], person:[], workType:[], status:'ALL', son
 let openPanels = { project:false, system:false, person:false, workType:false };
 // UI-only state for the Capacity tab's "Individual breakdown" mini-charts —
 // not persisted, resets to sensible defaults on reload.
-let capIndivState = { grouped:true, months:6 };
+let capIndivState = { grouped:true, months:3 };   // Cambio 63: the last quarter; more months are loaded when asked for
 function safeId(key){ return String(key).replace(/[^a-zA-Z0-9]/g,'_'); }
 let drillPerson = null;
 let drillProject = null;
@@ -1220,7 +1233,17 @@ function extractQaRecord(hmap, row, fileName, sheetName){
 /* =====================================================================
    PARSE UPLOADED FILES -> STAGE FOR PREVIEW
 ===================================================================== */
-function readWorkbook(file){
+let xlsxPedido = null;
+function cargarXlsx(){   // Cambio 63: 900 KB that only uploads and Excel exports use
+  if(window.XLSX) return Promise.resolve();
+  return xlsxPedido = xlsxPedido || new Promise((ok, no)=>{
+    const el = document.createElement('script'); el.src = "vendor/xlsx-0.18.5.full.min.js";
+    el.onload = ()=>{ el.remove(); ok(); }; el.onerror = ()=>{ el.remove(); xlsxPedido = null; no(new Error('The Excel library could not be loaded. Check your connection and try again.')); };
+    document.head.appendChild(el);
+  });
+}
+async function readWorkbook(file){
+  await cargarXlsx();
   return new Promise((resolve,reject)=>{
     const reader = new FileReader();
     reader.onload = e=>{
@@ -1260,6 +1283,8 @@ async function handleFiles(fileList){
   if(ME && !ME.canUpload){ alert('Only administrators can upload data.'); return; }
   const files = Array.from(fileList);
   currentImportBatchId = 'batch_' + Date.now();
+  // Cambio 63: a file can bring rows of any month, and only the last ones are loaded. Always compared with everything that is saved.
+  if(LOADED_FROM && !(await window.ensureDataFrom(null))){ alert('Could not load the saved history to compare this file with, so nothing was read. Check your connection and try again.'); return; }
   const staged = new Map(); // dedupKey -> {rec, statusFlag}  (merges across files within this same batch too)
   const qaStaged = new Map(); // dedupKey -> {rec, statusFlag} — QA review rows, separate domain from staged
   const fileSummaries = [];
@@ -1283,10 +1308,6 @@ async function handleFiles(fileList){
   const supersededQaKeys = new Set(); // dedupKeys already in QA_STORE that a newer row now replaces
   const incoming = []; // case rows of every file, staged after reading (Cambio 37)
 
-  if(window.ensureDataFrom && typeof LOADED_FROM !== 'undefined' && LOADED_FROM && files.some(f=>FILES_LOG.some(x=>docFamily(x.name)===docFamily(f.name)))){
-    showImportProgress('Loading the full history to compare with the previous version of this file…');
-    try{ await window.ensureDataFrom(null); }catch(e){ console.error('Could not load full history', e); }
-  }
   showImportProgress(`Reading ${files.length} file(s)…`);
   await sleepUI(30);
 
@@ -1473,7 +1494,7 @@ async function undoBatch(batchId, label){
     // Cambio 37: rows put back come from the database, so the page reloads its data instead of patching it
     if(data && data.restaurados > 0){
       FILES_LOG = FILES_LOG.filter(f=>f.batchId !== batchId);
-      await writeSyncMeta({});
+      await olvidarCopia();
       await syncData();
       Object.keys(QA_CATEGORIES).forEach(k=>{ if(!QA_STORE[k]) delete QA_CATEGORIES[k]; });
       showSaveNotice(`Upload undone: ${Number(data.borrados).toLocaleString('en-US')} row(s) removed, ${Number(data.restaurados).toLocaleString('en-US')} put back as they were.`, false);
@@ -1485,8 +1506,8 @@ async function undoBatch(batchId, label){
   Object.keys(QA_STORE).forEach(k=>{ if(QA_STORE[k].importBatchId === batchId) delete QA_STORE[k]; });
   Object.keys(QA_CATEGORIES).forEach(k=>{ if(!QA_STORE[k]) delete QA_CATEGORIES[k]; });
   FILES_LOG = FILES_LOG.filter(f=>f.batchId !== batchId);
+  if(ME){ await refreshSyncEpochAfterOwnChange(); await cargarResumen(); }
   await persistAll(true);
-  if(ME) await refreshSyncEpochAfterOwnChange();
   renderApp();
 }
 
@@ -1526,7 +1547,9 @@ async function clearAllData(){
   QA_CATEGORIES = {};
   FILES_LOG = [];
   await clearPersistedData();
+  RESUMEN = []; RESUMEN_QA = []; DOCUMENTOS = [];
   if(ME) await refreshSyncEpochAfterOwnChange();
+  await persistAll(true);
   renderApp();
 }
 
@@ -1584,7 +1607,6 @@ async function commitImport(){
     if(!saved) return;
   }
 
-  const reemplazo = (pendingImport.supersededQaKeys||[]).length + (pendingImport.supersededKeys||[]).length > 0;
   pendingImport.staged.forEach(({rec})=>{ STORE[rec.dedupKey] = rec; });
   (pendingImport.supersededQaKeys||[]).forEach(k=>{ delete QA_STORE[k]; delete QA_CATEGORIES[k]; });
   (pendingImport.supersededKeys||[]).forEach(k=>{ delete STORE[k]; });
@@ -1598,8 +1620,7 @@ async function commitImport(){
   if(ME){
     // Cambio 39: the database sets each new row's category and marks repeated reworks (and may re-mark older rows),
     // so the page reads back what changed instead of keeping its own copy of the new rows
-    // Cambio 62: if this upload replaced rows, the local copy is saved first; syncData starts from it and would bring them back
-    try{ if(reemplazo) await persistAll(true); await syncData(); showSaveNotice('Saved to the shared database.', false); }
+    try{ await syncData(); showSaveNotice('Saved to the shared database.', false); }
     catch(e){ console.error(e); persistAll(true); showSaveNotice('Saved to the shared database. Reload the page to see the updated hours.', true); }
   } else persistAll(false);
   renderApp();
@@ -1620,7 +1641,8 @@ function recToArr(r){
           // and a row fixed only on screen (fixedOnScreen) as already saved that way
           r.loeManual ? 1 : 0, r.loeOk ? 1 : 0, r.deliverablesUsed ?? null, r.fixedOnScreen ? 1 : 0,
           // Cambio 39
-          r.categoria || null, r.ticket ?? null, r.horasRepetidasDe ?? null, r.aviso ?? null];
+          r.categoria || null, r.ticket ?? null, r.horasRepetidasDe ?? null, r.aviso ?? null,
+          r.about ?? null];   // Cambio 63: without it, "Only Sonic" was empty after reloading the page
 }
 function arrToRec(a){
   return canonOwner({
@@ -1630,7 +1652,7 @@ function arrToRec(a){
     loadedAt: a[14]? new Date(a[14]) : null, isQueue: !!a[15], sourceType:a[16], guid:a[17],
     description:a[18], url:a[19], originalType:a[20], importBatchId:a[21]||null, system:a[22]||undefined,
     loeManual: !!a[23], loeOk: !!a[24], deliverablesUsed: a[25] ?? null, fixedOnScreen: !!a[26] || undefined,
-    categoria: a[27] || undefined, ticket: a[28] ?? null, horasRepetidasDe: a[29] ?? null, aviso: a[30] ?? null
+    categoria: a[27] || undefined, ticket: a[28] ?? null, horasRepetidasDe: a[29] ?? null, aviso: a[30] ?? null, about: a[31] ?? null
   });
 }
 function slug(s){ return s.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/(^-|-$)/g,''); }
@@ -1724,47 +1746,40 @@ function showSaveNotice(message, isError){
   }, 4000);
 }
 
-async function persistAll(quiet){
+// Cambio 63: the local copy keeps only the default months, and is written in the background, one write at a time. While it is
+// being written it is marked as not valid (meta:sync), so closing the page halfway only means downloading again next time.
+let SALIENDO = false, colaCopia = Promise.resolve();
+function persistAll(quiet){ return colaCopia = colaCopia.then(()=>guardarCopia(quiet)).catch(e=>console.error('Local copy not saved', e)); }
+async function guardarCopia(quiet){
+  if(SALIENDO) return;
+  const desde = ME ? inicioVentana() : null, entra = d => !desde || !d || d >= desde;
+  const sync = SYNC && { ...SYNC };
+  const recs = Object.values(STORE).filter(r=>entra(r.date)), qaRecs = Object.values(QA_STORE).filter(r=>entra(r.dateCompleted));
+  if(ME) await window.storage.set('meta:sync', '{}');
   const byProject = {};
-  Object.values(STORE).forEach(r=>{
-    (byProject[r.project] = byProject[r.project]||[]).push(r);
-  });
-  const manifest = {};
-  const failedProjects = [];
-
-  for(const [proj, recs] of Object.entries(byProject)){
-    const s = slug(proj);
-    const nChunks = Math.ceil(recs.length / CHUNK_SIZE) || 1;
+  recs.forEach(r=>{ (byProject[r.project] = byProject[r.project]||[]).push(r); });
+  const manifest = {}, failed = [];
+  const escribir = async (key, valor, nombre)=>{ if(!SALIENDO && !(await storageSetWithRetry(key, valor))) failed.push(nombre); };
+  for(const [proj, lista] of Object.entries(byProject)){
+    const s = slug(proj), nChunks = Math.ceil(lista.length / CHUNK_SIZE);
     manifest[s] = { label: proj, chunks: nChunks };
     for(let c=0;c<nChunks;c++){
-      const chunk = recs.slice(c*CHUNK_SIZE, (c+1)*CHUNK_SIZE).map(recToArr);
-      const ok = await storageSetWithRetry('data:'+s+':'+c, JSON.stringify(chunk));
-      if(!ok) failedProjects.push(proj + ' (part ' + (c+1) + '/' + nChunks + ')');
-      await sleep(120); // small gap between writes to avoid bursting the storage API
+      await escribir('data:'+s+':'+c, JSON.stringify(lista.slice(c*CHUNK_SIZE, (c+1)*CHUNK_SIZE).map(recToArr)), proj + ' (part ' + (c+1) + '/' + nChunks + ')');
+      await sleep(0);   // lets the page answer clicks between parts
     }
   }
+  await escribir('meta:manifest', JSON.stringify(manifest), 'file metadata');
+  await escribir('meta:files', JSON.stringify(FILES_LOG.map(f=>({...f, importedAt: f.importedAt.toISOString()}))), 'file metadata');
+  const qaChunks = Math.ceil(qaRecs.length / CHUNK_SIZE);
+  for(let c=0;c<qaChunks;c++) await escribir('data:qa:'+c, JSON.stringify(qaRecs.slice(c*CHUNK_SIZE, (c+1)*CHUNK_SIZE).map(qaRecToArr)), 'QA data (part ' + (c+1) + '/' + qaChunks + ')');
+  await escribir('meta:qaManifest', JSON.stringify({chunks: qaChunks}), 'QA file metadata');
+  await escribir('meta:qaCategories', JSON.stringify(QA_CATEGORIES), 'QA AI categories');
 
-  const manifestOk = await storageSetWithRetry('meta:manifest', JSON.stringify(manifest));
-  const filesOk = await storageSetWithRetry('meta:files', JSON.stringify(FILES_LOG.map(f=>({...f, importedAt: f.importedAt.toISOString()}))));
-  if(!manifestOk || !filesOk) failedProjects.push('file metadata');
-
-  const qaRecs = Object.values(QA_STORE);
-  const qaChunks = Math.ceil(qaRecs.length / CHUNK_SIZE) || (qaRecs.length ? 1 : 0);
-  for(let c=0;c<qaChunks;c++){
-    const chunk = qaRecs.slice(c*CHUNK_SIZE, (c+1)*CHUNK_SIZE).map(qaRecToArr);
-    const ok = await storageSetWithRetry('data:qa:'+c, JSON.stringify(chunk));
-    if(!ok) failedProjects.push('QA data (part ' + (c+1) + '/' + qaChunks + ')');
-    await sleep(120);
-  }
-  const qaManifestOk = await storageSetWithRetry('meta:qaManifest', JSON.stringify({chunks: qaChunks}));
-  if(!qaManifestOk) failedProjects.push('QA file metadata');
-
-  const qaCatOk = await storageSetWithRetry('meta:qaCategories', JSON.stringify(QA_CATEGORIES));
-  if(!qaCatOk) failedProjects.push('QA AI categories');
-
-  if(failedProjects.length){
-    showSaveNotice('Could not save everything: ' + failedProjects.join(', ') + '. Your data is still visible in this session — try uploading again in a bit to retry saving.', true);
+  if(failed.length){
+    showSaveNotice('Could not save everything: ' + failed.join(', ') + '. Your data is still visible in this session — try uploading again in a bit to retry saving.', true);
   } else {
+    // n: how many rows the copy must have; if a part is missing when it is read, everything is downloaded again
+    if(sync && !SALIENDO) await writeSyncMeta({ v: SYNC_VERSION, ...sync, loadedFrom: desde.toISOString(), n: [recs.length, qaRecs.length] });
     if(!quiet) showSaveNotice('Data saved successfully.', false);
   }
 }
@@ -1778,62 +1793,36 @@ async function storageGetWithRetry(key, attempts=2){
 }
 
 async function loadAll(){
+  const leer = async key => { const res = await storageGetWithRetry(key); return res ? JSON.parse(res.value) : null; };
   try{
-    const manifestRes = await storageGetWithRetry('meta:manifest');
-    if(!manifestRes) return;
-    const manifest = JSON.parse(manifestRes.value);
-    for(const [s, info] of Object.entries(manifest)){
-      for(let c=0;c<info.chunks;c++){
-        try{
-          const res = await storageGetWithRetry('data:'+s+':'+c);
-          if(res){
-            const arr = JSON.parse(res.value);
-            arr.forEach(a=>{ const r = arrToRec(a); STORE[r.dedupKey] = r; });
-          }
-        }catch(e){}
-        await sleep(60);
-      }
-    }
-    try{
-      const filesRes = await storageGetWithRetry('meta:files');
-      if(filesRes){
-        FILES_LOG = JSON.parse(filesRes.value).map(f=>({...f, importedAt:new Date(f.importedAt)}));
-      }
-    }catch(e){}
+    const manifest = await leer('meta:manifest');
+    if(!manifest) return;
+    const partes = Object.entries(manifest).flatMap(([s, info])=>Array.from({ length: info.chunks }, (_, c)=>'data:'+s+':'+c));
+    for(const arr of await Promise.all(partes.map(leer))) (arr||[]).forEach(a=>{ const r = arrToRec(a); STORE[r.dedupKey] = r; });
+    FILES_LOG = ((await leer('meta:files'))||[]).map(f=>({...f, importedAt:new Date(f.importedAt)}));
+    const qa = Array.from({ length: ((await leer('meta:qaManifest'))||{}).chunks || 0 }, (_, c)=>'data:qa:'+c);
+    for(const arr of await Promise.all(qa.map(leer))) (arr||[]).forEach(a=>{ const r = arrToQaRec(a); QA_STORE[r.dedupKey] = r; });
   }catch(err){
     console.error('Error loading persisted data', err);
   }
-  await loadQA();
 }
-async function loadQA(){
-  try{
-    const manifestRes = await storageGetWithRetry('meta:qaManifest');
-    if(!manifestRes) return;
-    const manifest = JSON.parse(manifestRes.value);
-    for(let c=0;c<(manifest.chunks||0);c++){
-      try{
-        const res = await storageGetWithRetry('data:qa:'+c);
-        if(res){
-          const arr = JSON.parse(res.value);
-          arr.forEach(a=>{ const r = arrToQaRec(a); QA_STORE[r.dedupKey] = r; });
-        }
-      }catch(e){}
-      await sleep(60);
-    }
-  }catch(err){
-    console.error('Error loading persisted QA data', err);
-  }
-  try{
-    const catRes = await storageGetWithRetry('meta:qaCategories');
-    if(catRes) QA_CATEGORIES = JSON.parse(catRes.value);
-  }catch(e){}
+async function cargarCategoriasLocales(){
+  try{ const res = await storageGetWithRetry('meta:qaCategories'); if(res) QA_CATEGORIES = JSON.parse(res.value); }catch(e){}
 }
 
 /* =====================================================================
    FILTERING + AGGREGATION
 ===================================================================== */
 // Cambio 39: rows that repeat a rework already loaded from WOMS stay out of every calculation (their hours count once)
-function allRecords(){ const a = Object.values(STORE).filter(r=>r.horasRepetidasDe==null); return VISIBLE_PIDS ? a.filter(enMiAlcance) : a; }
+// Cambio 63: while a tab is being drawn, each calculation is done once (the tables and the charts ask for the same ones).
+// PANTALLA only lives during renderTabContent, so it can never hold data from before a change.
+let PANTALLA = null;
+function unaVez(clave, calcular){
+  if(!PANTALLA) return calcular();
+  if(!PANTALLA.has(clave)) PANTALLA.set(clave, calcular());
+  return PANTALLA.get(clave);
+}
+function allRecords(){ return unaVez('casos', ()=>{ const a = Object.values(STORE).filter(r=>r.horasRepetidasDe==null); return VISIBLE_PIDS ? a.filter(enMiAlcance) : a; }); }
 function allRecordsFull(){ return Object.values(STORE); }
 
 function timeOfDayMinutes(date){ return date.getHours()*60 + date.getMinutes(); }
@@ -1899,7 +1888,8 @@ function horasPorCategoria(list){
 }
 function pctSoporteRework(h){ return h.total ? (h.soporte + h.rework) / h.total * 100 : 0; }
 
-function metrics(records){
+function metrics(records){ return unaVez(records, ()=>calcularMetricas(records)); }
+function calcularMetricas(records){
   const list = records.filter(isCounted);
   const people = new Set(list.filter(r=>!r.isQueue).map(r=>r.ownerKey));
   const totalCases = list.filter(countsAsCase).length;
@@ -2020,14 +2010,14 @@ function buildTrendData(list, granularity){
    RENDER: TOP LEVEL
 ===================================================================== */
 function renderApp(){
-  const hasData = Object.keys(STORE).length>0 || Object.keys(QA_STORE).length>0;
+  const hasData = Object.keys(STORE).length>0 || Object.keys(QA_STORE).length>0 || !!(RESUMEN && RESUMEN.length);
   document.getElementById('uploadWrap').style.display = hasData ? 'none' : 'block';
   document.getElementById('appBody').style.display = hasData ? 'block' : 'none';
   document.getElementById('exportBtn').style.display = hasData ? 'inline-block' : 'none';
   document.getElementById('exportSnapshotBtn').style.display = hasData ? 'inline-block' : 'none';
   document.getElementById('exportPdfBtn').style.display = hasData ? 'inline-block' : 'none';
   document.getElementById('topSub').textContent = hasData
-    ? `${Object.keys(STORE).length.toLocaleString('en-US')} consolidated records · ${FILES_LOG.length} file(s) processed` +
+    ? `${Object.keys(STORE).length.toLocaleString('en-US')} consolidated records${LOADED_FROM ? ' since ' + monthFullLabel(monthKeyOf(LOADED_FROM)) : ''} · ${FILES_LOG.length} file(s) processed` +
       (Object.keys(QA_STORE).length ? ` · ${Object.keys(QA_STORE).length.toLocaleString('en-US')} QA records` : '')
     : 'No data loaded';
   if(!hasData) return;
@@ -2175,7 +2165,7 @@ function renderFilterBar(){
 
   bar.querySelector('#fStatus').onchange = e=>{ filters.status=e.target.value; renderTabContent(); };
   bar.querySelector('#fSonic').onchange = e=>{ filters.sonic = !!e.target.value; renderTabContent(); };
-  bar.querySelector('#fFrom').onchange = e=>{ filters.from = e.target.value? new Date(e.target.value+'T00:00:00') : null; if(window.ensureDataFrom){ window.ensureDataFrom(filters.from); } else renderTabContent(); };
+  bar.querySelector('#fFrom').onchange = e=>{ filters.from = e.target.value? new Date(e.target.value+'T00:00:00') : null; renderTabContent(); };
   bar.querySelector('#fTo').onchange = e=>{ filters.to = e.target.value? new Date(e.target.value+'T23:59:59') : null; renderTabContent(); };
   bar.querySelector('#fHourFrom').onchange = e=>{
     if(!e.target.value){ filters.hourFrom = null; return renderTabContent(); }
@@ -2195,13 +2185,18 @@ document.getElementById('tabs').addEventListener('click', e=>{
   if(!t) return;
   currentTab = t.dataset.tab;
   document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('active', x===t));
-  drillPerson = null; drillProject = null;
+  drillPerson = null; drillProject = null; CARGA_FALLIDA = null;
   renderTabContent();
 });
 
 function renderTabContent(){
   INDICE_PA_PANTALLA = null; // Cambio 40: data may have changed since the last render
+  PANTALLA = new Map();
+  try{ dibujarPestana(); } finally { PANTALLA = null; }
+}
+function dibujarPestana(){
   const container = document.getElementById('tabContent');
+  if(faltanMeses()){ destroyCharts(); container.innerHTML = '<div class="empty">Loading older months…</div>'; return; }
   const filtered = applyFilters(allRecords());
   // Team Coach: pestañas ocultas para este rol (ver los estilos de data-role / data-can-upload)
   if(ME && ((currentTab==='settings' && ME.role!=='owner') || (currentTab==='archivos' && !ME.canUpload))) currentTab = 'resumen';
@@ -2273,7 +2268,11 @@ function renderResumen(filtered){
     return historyList.filter(r=>r.date>=prev.from && r.date<=prev.to);
   })() : null;
 
-  const insights = buildInsights(m, byProject, loeByProject, historyList, prevListForInsights);
+  // Cambio 63: the months that are not loaded come summarized from the database, under the same filters
+  const historyBefore = resumenAnterior().filter(r=>(!filters.project.length || filters.project.includes(r.project))
+    && (!filters.system.length || filters.system.includes(r.system)) && (!filters.person.length || filters.person.includes(r.ownerKey))
+    && (!filters.workType.length || filters.workType.includes(r.workType)) && (!filters.sonic || r.about === 'Sonic') && isCounted(r));
+  const insights = buildInsights(m, byProject, loeByProject, historyList, prevListForInsights, historyBefore);
 
   return `
     <div class="kpi-grid">
@@ -2306,7 +2305,7 @@ function renderInsight(ins){
   return `<div class="insight ${cls}"><span class="tag">${ins.type}</span><p>${esc(ins.text)}</p><div class="conf">${esc(ins.confidence)}${ins.evidence? ' · '+esc(ins.evidence):''}</div></div>`;
 }
 
-function buildInsights(m, byProject, loeByProject, historyList, prevList){
+function buildInsights(m, byProject, loeByProject, historyList, prevList, historyBefore){
   const out = [];
   const totalCases = m.totalCases || 1;
   // concentration by project
@@ -2339,11 +2338,12 @@ function buildInsights(m, byProject, loeByProject, historyList, prevList){
     // 3-month rolling trend: last 3 calendar months of history vs the 3 before that
     const byMonth = {};
     historyList.forEach(r=>{ const k = periodKey(r.date,'month'); (byMonth[k]=byMonth[k]||[]).push(r); });
-    const months = Object.keys(byMonth).sort();
+    const casesBefore = {}; historyBefore.forEach(r=>{ casesBefore[r.mes] = (casesBefore[r.mes]||0) + (countsAsCase(r) ? r.n : 0); });
+    const months = Object.keys({ ...casesBefore, ...byMonth }).sort();
     if(months.length>=6){
       const last3 = months.slice(-3);
       const prev3 = months.slice(-6,-3);
-      const sum = keys=>keys.reduce((s,k)=>s+byMonth[k].filter(countsAsCase).length,0);
+      const sum = keys=>keys.reduce((s,k)=>s+(casesBefore[k]||0)+(byMonth[k]||[]).filter(countsAsCase).length,0);
       const last3Count = sum(last3), prev3Count = sum(prev3);
       if(prev3Count>0){
         const change = (last3Count-prev3Count)/prev3Count*100;
@@ -2365,7 +2365,7 @@ function buildInsights(m, byProject, loeByProject, historyList, prevList){
     }
     // Round-number milestone crossed within the current filtered window
     if(filters.from){
-      const casesBeforePeriod = historyList.filter(r=>r.date < filters.from && countsAsCase(r)).length;
+      const casesBeforePeriod = historyList.filter(r=>r.date < filters.from && countsAsCase(r)).length + Object.values(casesBefore).reduce((a,b)=>a+b,0);
       const casesUpToPeriodEnd = casesBeforePeriod + totalCases;
       [1000,5000,10000,25000,50000,100000,150000,200000].forEach(milestone=>{
         if(casesBeforePeriod < milestone && casesUpToPeriodEnd >= milestone){
@@ -2552,8 +2552,9 @@ async function saveLoeFix(btn, markOk){
     if(typeof showSaveNotice === 'function') showSaveNotice('Could not save: ' + (e && e.message ? e.message : e), true);
   }
 }
-function downloadAttentionList(){
+async function downloadAttentionList(){
   if(!lastAttentionRows.length) return;
+  try{ await cargarXlsx(); }catch(e){ showSaveNotice(e.message, true); return; }
   const ws = XLSX.utils.json_to_sheet(lastAttentionRows);
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Needs attention');
   XLSX.writeFile(wb, 'records_needing_attention.xlsx');
@@ -2970,11 +2971,12 @@ function isDedicatedOrSupportOnly(key){
   return false;
 }
 
-function buildIndividualBreakdown(filtered, monthsCount){
+function buildIndividualBreakdown(filtered, monthsCount){ return unaVez('individual', ()=>calcularIndividual(filtered, monthsCount)); }
+function calcularIndividual(filtered, monthsCount){
   const m = metrics(filtered);
   const personFilterActive = filters.person && filters.person.length>0;
   const eligible = {};
-  m.list.filter(r=>!r.isQueue && !FORMER_EMPLOYEES.has(r.ownerKey) && !CAPACITY_FULLY_EXCLUDED.has(r.ownerKey) && !LEADERSHIP.has(r.ownerKey)).forEach(r=>{
+  m.list.filter(r=>!r.isQueue && !FORMER_EMPLOYEES.has(r.ownerKey) && !CAPACITY_FULLY_EXCLUDED.has(r.ownerKey) && cuentaEnCapacidad(r.ownerKey)).forEach(r=>{
     if(!personFilterActive && isDedicatedOrSupportOnly(r.ownerKey)) return; // excluded by default; explicit person filter overrides
     if(!eligible[r.ownerKey]) eligible[r.ownerKey] = r.ownerDisplay;
   });
@@ -3057,16 +3059,16 @@ function renderCapacidad(filtered){
     ps.forEach(p=>{ utiles += p.utiles; disponibles += p.disponibles; Object.keys(cat).forEach(c=>{ cat[c] += p.cat[c]; }); });
     return { n: ps.length, cat, utiles, disponibles, pct: disponibles ? utiles/disponibles*100 : 0 }; };
 
-  const opEntries = Object.entries(byPerson).filter(([key])=>!LEADERSHIP.has(key) && !(getAssignment(key)||{}).dedicated);
-  const dedicatedEntries = Object.entries(byPerson).filter(([key])=>!LEADERSHIP.has(key) && (getAssignment(key)||{}).dedicated);
-  const leadEntries = Object.entries(byPerson).filter(([key])=>LEADERSHIP.has(key));
+  const opEntries = Object.entries(byPerson).filter(([key])=>cuentaEnCapacidad(key) && !(getAssignment(key)||{}).dedicated);
+  const dedicatedEntries = Object.entries(byPerson).filter(([key])=>cuentaEnCapacidad(key) && (getAssignment(key)||{}).dedicated);
+  const leadEntries = Object.entries(byPerson).filter(([key])=>!cuentaEnCapacidad(key));
   const enEquipo = opEntries.concat(dedicatedEntries);
   const equipo = juntar(enEquipo.map(([,p])=>p));
   const mesesVista = new Set(enEquipo.flatMap(([,p])=>[...p.months]));
   const avisos = teorica && DISPON ? [] : avisosDisponibilidad(enEquipo.map(([k])=>k), mesesVista);
   const etiqueta = (capVista.reworks ? ' (includes reworks)' : '') + (teorica ? ' (theoretical)' : '');
   const grupoRows = Object.entries(TEAM_GROUPS).map(([gk,g])=>{
-    const ks = [g.leader, ...g.members].filter((k,i,a)=>byPerson[k] && !LEADERSHIP.has(k) && a.indexOf(k)===i && !(gk==='copywriters' && COPYWRITERS_EXCLUDE.has(k)));
+    const ks = [g.leader, ...g.members].filter((k,i,a)=>byPerson[k] && cuentaEnCapacidad(k) && a.indexOf(k)===i && !(gk==='copywriters' && COPYWRITERS_EXCLUDE.has(k)));
     if(!ks.length) return '';
     const t = juntar(ks.map(k=>byPerson[k]));
     return `<tr><td>${esc(g.label)}</td><td class="num">${t.n}</td><td class="num">${t.utiles.toFixed(0)} h</td><td class="num">${t.disponibles.toFixed(0)} h</td><td class="num"><strong>${t.pct.toFixed(0)}%</strong></td><td class="num">${pctRework(t.cat).toFixed(1)}%</td></tr>`;
@@ -3156,7 +3158,7 @@ function renderCapacidad(filtered){
 
     ${leadRows || !soloLlenas ? `<div class="card">
       <h3>Leadership and management</h3>
-      <p class="muted" style="font-size:12px; margin-bottom:10px;">Their role includes management/coordination in addition to their own cases — the utilization signal doesn't apply to them since it's not comparable to a full-time caseworker.</p>
+      <p class="muted" style="font-size:12px; margin-bottom:10px;">Leads whose Primary Area in Team Coach's areas table is only Lead or Reports. They don't count in capacity; leads who do cases are in the tables above, with their group.</p>
       <table><thead><tr><th>Person</th><th>Total hours</th><th>Months active</th><th>Avg h/month</th></tr></thead>
       <tbody>${leadRows || '<tr><td colspan="4" class="empty">No own cases recorded for this filter.</td></tr>'}</tbody></table>
     </div>` : ''}
@@ -3534,7 +3536,7 @@ function mountCapacityCharts(filtered){
   [['capDescontar','descontar'],['capReworks','reworks']].forEach(([id,k])=>{ const c = document.getElementById(id); if(c) c.onchange = ()=>{ capVista[k] = c.checked; renderTabContent(); }; });
 
   const m = metrics(filtered);
-  const opList = m.list.filter(r=>r.date && !r.isQueue && !FORMER_EMPLOYEES.has(r.ownerKey) && !LEADERSHIP.has(r.ownerKey) && !CAPACITY_FULLY_EXCLUDED.has(r.ownerKey));
+  const opList = m.list.filter(r=>r.date && !r.isQueue && !FORMER_EMPLOYEES.has(r.ownerKey) && cuentaEnCapacidad(r.ownerKey) && !CAPACITY_FULLY_EXCLUDED.has(r.ownerKey));
   const { keys, byPeriod } = buildTrendData(opList, 'month');
   const labels = keys.map(k=>periodLabel(k,'month'));
 
@@ -3576,7 +3578,7 @@ function wireIndividualBreakdownControls(filtered){
   const monthsInput = document.getElementById('indivMonths');
   if(monthsInput) monthsInput.onchange = ()=>{
     const n = parseInt(monthsInput.value, 10);
-    if(n>0){ capIndivState.months = Math.max(1, Math.min(24, n)); renderTabContent(); }
+    if(n>0){ capIndivState.months = Math.max(1, Math.min(24, n)); pedirMeses(capIndivState.months); }
   };
   const groupedBtn = document.getElementById('indivGroupedBtn');
   if(groupedBtn) groupedBtn.onclick = ()=>{ capIndivState.grouped = true; renderTabContent(); };
@@ -3611,12 +3613,13 @@ function mountIndividualBreakdownCharts(filtered){
    TAB: BY GROUPS (Gus's internal collaborator groups — not client-facing)
 ===================================================================== */
 // UI-only state, mirrors capIndivState but scoped to this tab.
-let groupViewState = { months:6, range:'prev' }; // range 'prev' = previous calendar month (default) | 'last' = last N months
+let groupViewState = { months:3, range:'prev' }; // range 'prev' = previous calendar month (default) | 'last' = last N months
 
 // Teams that get one column per project (columns only exist when someone in the team did that project).
 const PROJECT_COLUMN_GROUPS = new Set(['code_runners','web_rangers','bug_hunters','real_slim_shadies']);
 const PROJECT_COL_ORDER = ['Site Services','CodeRoad Internal - LP','CodeRoad Internal - Postings','CodeRoad Internal - Reworks','CodeRoad Internal - Core SEO','CodeRoad Internal - Frontline','CodeRoad Internal - Blogs','CodeRoad Internal - Audit','CodeRoad Internal - PPR SEO','CodeRoad Internal - Design Grooming','CodeRoad Internal - Via Slack','CodeRoad Internal - MS Ops Support','CodeRoad Internal - Studio'];
-function buildGroupBreakdown(filtered, monthsCount){
+function buildGroupBreakdown(filtered, monthsCount){ return unaVez('grupos', ()=>calcularGrupos(filtered, monthsCount)); }
+function calcularGrupos(filtered, monthsCount){
   const m = metrics(filtered);
 
   // Only people who are actually part of a defined TEAM_GROUPS group (leader
@@ -3689,8 +3692,10 @@ function buildGroupBreakdown(filtered, monthsCount){
     const countKeys = gk==='copywriters' ? allKeys.filter(k=>!COPYWRITERS_EXCLUDE.has(k)) : allKeys;
     const casesByMonth = months.map((mo,i)=> countKeys.reduce((s,k)=> s + (perPerson[k]?perPerson[k].casesByMonth[i]:0), 0));
     const hoursByMonth = months.map((mo,i)=> countKeys.reduce((s,k)=> s + (perPerson[k]?perPerson[k].hoursByMonth[i]:0), 0));
-    const utilesByMonth = months.map((mo,i)=> countKeys.reduce((s,k)=> s + (perPerson[k]?perPerson[k].utilesByMonth[i]:0), 0));
-    const expectedByMonth = months.map(mo=> countKeys.reduce((s,k)=> s + expectedForWindow(k, mo.start, mo.end), 0));
+    // Cambio 63: same rule as Capacity, so both tabs give the same %: who counts, and only the months each person has work in
+    const capKeys = countKeys.filter(cuentaEnCapacidad);
+    const utilesByMonth = months.map((mo,i)=> capKeys.reduce((s,k)=> s + (perPerson[k]?perPerson[k].utilesByMonth[i]:0), 0));
+    const expectedByMonth = months.map(mo=> capKeys.reduce((s,k)=> s + (bucket[k] && bucket[k][mo.key] ? expectedForWindow(k, mo.start, mo.end) : 0), 0));
     const pctByMonth = expectedByMonth.map((exp,i)=> exp ? +(utilesByMonth[i]/exp*100).toFixed(0) : 0);
     const totalCases = casesByMonth.reduce((a,b)=>a+b,0);
     const totalHours = hoursByMonth.reduce((a,b)=>a+b,0);
@@ -3712,7 +3717,7 @@ function buildGroupBreakdown(filtered, monthsCount){
       projectCols,
       label: g.label, leader: g.leader, leaderDisplay: eligible[g.leader]||niceName(g.leader),
       memberKeys, tableKeys, leadInTable, // memberKeys (without the lead) = the AI note written to the lead
-      allKeys, countKeys, casesByMonth, hoursByMonth, pctByMonth,
+      allKeys, countKeys, capKeys, capPeople: capKeys.filter(k=>bucket[k] && months.some(mo=>bucket[k][mo.key])).length, casesByMonth, hoursByMonth, pctByMonth,
       totalCases, totalHours, cat, avgPct: totalExpected ? +(utilesByMonth.reduce((a,b)=>a+b,0)/totalExpected*100).toFixed(0) : 0
     };
   });
@@ -3792,7 +3797,7 @@ function renderGrupos(filtered){
     <div class="card" style="margin-bottom:16px;">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
         <h3 style="margin:0;">${esc(g.label)}${groupAiBtn}</h3>
-        <span class="muted" style="font-size:11.5px;">Led by <strong>${esc(g.leaderDisplay)}</strong> — ${g.countKeys.length} people${g.countKeys.length < g.allKeys.length ? ' (the lead is not counted)' : ''}</span>
+        <span class="muted" style="font-size:11.5px;">Led by <strong>${esc(g.leaderDisplay)}</strong> — ${g.capPeople} people${g.allKeys.includes(g.leader) && !g.capKeys.includes(g.leader) ? ' (the lead is not counted)' : ''}</span>
       </div>
       <div style="display:flex; gap:20px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
         <div style="height:90px; width:280px;"><canvas id="groupChart_${safeId(gk)}"></canvas></div>
@@ -3830,11 +3835,11 @@ function renderGrupos(filtered){
 function mountGroupCharts(filtered){
   const data = buildGroupBreakdown(filtered, groupViewState.months);
   const rangeSel = document.getElementById('groupRange');
-  if(rangeSel) rangeSel.onchange = ()=>{ groupViewState.range = rangeSel.value; renderTabContent(); };
+  if(rangeSel) rangeSel.onchange = ()=>{ groupViewState.range = rangeSel.value; if(groupViewState.range==='last') pedirMeses(groupViewState.months); else renderTabContent(); };
   const monthsInput = document.getElementById('groupMonths');
   if(monthsInput) monthsInput.onchange = ()=>{
     const n = parseInt(monthsInput.value, 10);
-    if(n>0){ groupViewState.months = Math.max(1, Math.min(24, n)); renderTabContent(); }
+    if(n>0){ groupViewState.months = Math.max(1, Math.min(24, n)); pedirMeses(groupViewState.months); }
   };
   if(!data) return;
   const labels = data.months.map(mo=>mo.label);
@@ -3883,19 +3888,23 @@ function monthFullLabel(key){
   const [y,m] = key.split('-').map(Number);
   return new Date(y, m-1, 1).toLocaleDateString('en-US',{month:'long', year:'numeric'});
 }
-function availableMonthlyMonths(){
-  const keys = new Set();
-  allRecords().forEach(r=>{ if(r.date && isCounted(r) && !r.isQueue) keys.add(monthKeyOf(r.date)); });
-  return Array.from(keys).sort().reverse();
+// Rows per month (cases, support and reworks): loaded months from the records, older ones from the database summary (Cambio 63)
+function filasPorMes(){
+  return unaVez('filasPorMes', ()=>{
+    const cnt = {};
+    allRecords().forEach(r=>{ if(r.date && isCounted(r) && !r.isQueue){ const k = monthKeyOf(r.date); cnt[k] = (cnt[k]||0) + 1; } });
+    resumenAnterior().forEach(r=>{ if(isCounted(r) && !r.isQueue) cnt[r.mes] = (cnt[r.mes]||0) + r.n; });
+    return cnt;
+  });
 }
+function availableMonthlyMonths(){ return Object.keys(filasPorMes()).sort().reverse(); }
 function resolveMonthlyMonth(){
   const avail = availableMonthlyMonths();
   if(!avail.length) return null;
   if(monthlyMeetingState.monthKey && avail.includes(monthlyMeetingState.monthKey)) return monthlyMeetingState.monthKey;
   // Team Coach: por defecto no se elige un mes con muy pocos casos (menos del 10% del mes más alto,
   // por ejemplo casos sueltos del mes siguiente). Sigue en la lista para elegirlo a mano.
-  const cnt = {};
-  allRecords().forEach(r=>{ if(r.date && isCounted(r) && !r.isQueue){ const k = monthKeyOf(r.date); cnt[k] = (cnt[k]||0) + 1; } });
+  const cnt = filasPorMes();
   const max = Math.max(...Object.values(cnt));
   const llenos = avail.filter(k=>cnt[k] >= max*0.1);
   const calPrev = prevCalendarMonthKey();       // viewing in Nov -> shows Oct
@@ -3958,7 +3967,8 @@ let crearRepartoEquipos = null, REPARTO = null;
 function rehacerReparto(){ if(crearRepartoEquipos) REPARTO = crearRepartoEquipos({ teamGroups: TEAM_GROUPS, msPrimaryAlways: [...MS_PRIMARY_ALWAYS] }); }
 function msTeamOfPerson(key){ return REPARTO ? REPARTO.persona(key) : null; }
 function msTeamOf(r){ return REPARTO ? REPARTO.fila(r.ownerKey, r.project) : 'primary'; }
-function buildMonthlyMeeting(monthKey, scope){
+function buildMonthlyMeeting(monthKey, scope){ return unaVez('monthly:' + monthKey + ':' + scope, ()=>calcularMonthly(monthKey, scope)); }
+function calcularMonthly(monthKey, scope){
   if(!monthKey) return null;
   const inScope = r => !scope || msTeamOf(r)===scope;
   const qaInScope = r => !scope || (msTeamOfPerson(r.ownerKey)||'primary')===scope;
@@ -4043,7 +4053,11 @@ function buildMonthlyMeeting(monthKey, scope){
   let anchor = null;
   allRecords().forEach(r=>{ if(r.date && isCounted(r) && (!anchor||r.date>anchor)) anchor = r.date; });
   const trendMonths = anchor ? lastNMonthsEnding(range.to, 6) : [];
-  const trendCounts = trendMonths.map(mo=> allRecords().filter(r=>!r.isQueue && countsAsCase(r) && isCounted(r) && r.date && r.date>=mo.start && r.date<=mo.end && inScope(r)).length);
+  const casosMes = {};   // Cambio 63: one pass; months that are not loaded come from the database summary
+  const sumarMes = (mes, r, n)=>{ if(!r.isQueue && countsAsCase(r) && isCounted(r) && inScope(r)) casosMes[mes] = (casosMes[mes]||0) + n; };
+  allRecords().forEach(r=>{ if(r.date) sumarMes(monthKeyOf(r.date), r, 1); });
+  resumenAnterior().forEach(r=>sumarMes(r.mes, r, r.n));
+  const trendCounts = trendMonths.map(mo=> casosMes[mo.key] || 0);
 
   // ---- Project highlights vs previous month (replaces "top performer by project") ----
   const isCaseRow = r => !followUpKind(r);
@@ -4432,7 +4446,7 @@ function mountMonthlyCharts(){
    don't map cleanly onto QA data, so they're intentionally left out.
 ===================================================================== */
 function availableQaMonths(){
-  const keys = new Set();
+  const keys = new Set(resumenAnterior(RESUMEN_QA).map(r=>r.mes));   // Cambio 63: months not loaded yet are listed too
   allQaRecords().forEach(r=>{ if(r.dateCompleted) keys.add(monthKeyOf(r.dateCompleted)); });
   return Array.from(keys).sort().reverse(); // newest first
 }
@@ -4496,7 +4510,7 @@ function qaKpis(q, prevNoFault){
 }
 
 function renderQA(){
-  if(!Object.keys(QA_STORE).length){
+  if(!Object.keys(QA_STORE).length && !availableQaMonths().length){
     return `<div class="card"><h3>QA</h3><p class="muted">No QA data loaded yet. Upload the monthly QA status file (with "QA Status" / "QA Completed by" columns) to see this tab.</p></div>`;
   }
   const list = qaFilteredRecords();
@@ -4890,6 +4904,7 @@ function renderCalidad(){
   const unclassified = recs.filter(r=>r.project==='Unclassified');
 
   return `
+    ${LOADED_FROM ? `<p class="muted" style="font-size:12px; margin-bottom:10px;">Covers the records loaded now: since ${esc(monthFullLabel(monthKeyOf(LOADED_FROM)))}, plus the ones without a date. To review everything, press <strong>Load full history</strong> at the top.</p>` : ''}
     <div class="preview-summary">
       <div class="box"><div class="n">${recs.length.toLocaleString('en-US')}</div><div class="l">Total records</div></div>
       <div class="box"><div class="n">${missingLOE.length.toLocaleString('en-US')}</div><div class="l">Empty LOE</div></div>
@@ -4957,6 +4972,7 @@ function removeMatches(){
     .sort((a,b)=>((+a.date||0)-(+b.date||0)) || String(a.caseId).localeCompare(String(b.caseId)));
 }
 function loadedDocuments(){
+  if(LOADED_FROM && DOCUMENTOS) return DOCUMENTOS.slice().sort((a,b)=>a.file.localeCompare(b.file));   // Cambio 63: every document, though only the last months are loaded
   const docs = {};
   const add = (r, d, qa)=>{ if(!r.sourceFile) return; const o = docs[r.sourceFile] = docs[r.sourceFile] || { file:r.sourceFile, cases:0, qa:0, min:null, max:null };
     if(qa) o.qa++; else o.cases++; if(d){ if(!o.min || d<o.min) o.min = d; if(!o.max || d>o.max) o.max = d; } };
@@ -5140,14 +5156,15 @@ function renderSettings(){
     </tr>`;
   }).join('');
 
-  const allPeople = uniqueSorted(allRecords().filter(r=>!r.isQueue).map(r=>r.ownerKey));
-  const peopleDisplay = {}; allRecords().forEach(r=>{ peopleDisplay[r.ownerKey]=r.ownerDisplay; });
+  const antes = resumenAnterior();
+  const allPeople = uniqueSorted(allRecords().concat(antes).filter(r=>!r.isQueue).map(r=>r.ownerKey));
+  const peopleDisplay = {}; antes.concat(allRecords()).forEach(r=>{ peopleDisplay[r.ownerKey]=r.ownerDisplay; });
 
   const peopleRows = allPeople.map(key=>{
     const ps = getPersonSettings(key);
     return `<tr data-person="${esc(key)}">
       <td>${esc(peopleDisplay[key]||key)}</td>
-      <td><input type="date" class="psHireDate" value="${esc(ps.hireDate||'')}" style="width:130px;"></td>
+      <td><input type="date" class="psHireDate" value="${esc(ps.hireDate||'')}" style="width:130px;">${ps.deBamboo ? ' <span class="muted" style="font-size:11px;">from Bamboo</span>' : ''}</td>
       <td><input type="text" class="psCapacity" value="${esc(ps.capacityPct)}" style="width:50px;"></td>
     </tr>`;
   }).join('');
@@ -5247,7 +5264,7 @@ function renderSettings(){
 
     <div class="card">
       <h3>People — hire date and working time</h3>
-      <p class="muted" style="font-size:12px; margin-bottom:10px;">Holidays and PTO come from Bamboo and Team Coach → Rules. Here you only set the date someone joined (nothing is expected before it) and their working time: 100% = full time, 50% = half. Saved in the shared database, for everyone.</p>
+      <p class="muted" style="font-size:12px; margin-bottom:10px;">Holidays and PTO come from Bamboo and Team Coach → Rules. The hire date is filled in from Bamboo when it is empty; a date typed here takes priority (nothing is expected before it). You set their working time: 100% = full time, 50% = half. Saved in the shared database, for everyone.</p>
       <table><thead><tr><th>Person</th><th>Hire date</th><th>Working time %</th></tr></thead>
       <tbody>${peopleRows}</tbody></table>
     </div>
@@ -5464,7 +5481,8 @@ function closeModal(){ document.getElementById('modalRoot').innerHTML=''; pendin
 /* =====================================================================
    EXPORT
 ===================================================================== */
-document.getElementById('exportBtn').addEventListener('click', ()=>{
+document.getElementById('exportBtn').addEventListener('click', async ()=>{
+  try{ await cargarXlsx(); }catch(e){ showSaveNotice(e.message, true); return; }
   const filtered = applyFilters(allRecords());
   const data = filtered.map(r=>({
     'Case ID': r.caseId||'', 'Title': r.title||'', 'Owner': r.ownerDisplay||'',
@@ -5502,7 +5520,8 @@ document.getElementById('exportSnapshotBtn').addEventListener('click', ()=>{
     const dataJson = paraScript(payload);
     const qaPayload = Object.values(QA_STORE).map(qaRecToArr);
     const qaJson = paraScript(qaPayload);
-    const fullHtml = document.documentElement.outerHTML;
+    // The shared file is opened from anywhere, so it asks this site for the libraries
+    const fullHtml = document.documentElement.outerHTML.replaceAll('"vendor/', ()=>'"' + new URL('vendor/', location.href).href);
     // This exact string only appears twice in the page: the placeholder <script>
     // tag near the top of <head> (what we want to replace) and this line itself,
     // quoted as a JS string much further down. .replace() targets the FIRST
@@ -5650,6 +5669,7 @@ async function clearLocalCases(){
   }catch(e){}
 }
 async function signOutAndReload(){
+  SALIENDO = true; await colaCopia;   // Cambio 63: a copy being written must not outlive the sign-out
   await clearLocalCases();
   try{ await sb.auth.signOut({ scope: 'local' }); }catch(e){}
   location.reload();
@@ -5659,14 +5679,14 @@ async function signOutAndReload(){
 async function startApp(user){
   authCard(`${AUTH_BRAND}<div class="auth-loading">Signing you in…</div>`);
   try{
-    const { data: prof, error: pe } = await sb.schema('public').from('profiles')
-      .select('role, disabled, must_change_password').eq('id', user.id).maybeSingle();
+    const [{ data: prof, error: pe }, { data: role }, { data: canUp }, { data: pid }] = await Promise.all([
+      sb.schema('public').from('profiles').select('role, disabled, must_change_password').eq('id', user.id).maybeSingle(),
+      sb.rpc('my_role'), sb.rpc('can_upload'), sb.rpc('current_person_id')]);
     if(pe) throw pe;
     if(!prof){ await denyAccess('Your account is not set up yet. Contact Gus.'); return; }
     if(prof.disabled){ await denyAccess('Your account is inactive. Contact Gus.'); return; }
     // Sin cerrar la sesión: es la misma de Team Coach, donde se crea la contraseña propia
     if(prof.must_change_password){ goToTeamCoach('Set your own password in Team Coach first, then come back.'); return; }
-    const [{ data: role }, { data: canUp }, { data: pid }] = await Promise.all([sb.rpc('my_role'), sb.rpc('can_upload'), sb.rpc('current_person_id')]);
     if(!role){ await denyAccess('Your account is not set up for this panel yet. Contact Gus.'); return; }
     // Team Coach: las personas del equipo ven su rendimiento en Team Coach, no aquí. Sin cerrar la sesión (es la misma de Team Coach).
     if(role === 'contractor'){ goToTeamCoach('Your performance is in Team Coach, under <strong>My performance</strong>.'); return; }
@@ -5680,23 +5700,24 @@ async function startApp(user){
     return;
   }
 
+  SALIENDO = false;
   await namespaceStorage();
   applyRoleUi();
   hideAuth();
   try{
-    await loadTeamConfig();
-    if(ME.canUpload) await loadPeopleIndex();
-    if(ME.role === 'lead' && ME.canUpload){
+    // Cambio 63: what doesn't depend on something else is asked for at the same time
+    const alcance = async ()=>{
+      if(!(ME.role === 'lead' && ME.canUpload)) return;
       const { data: vis, error: ve } = await sb.rpc('visible_person_ids');
       if(ve) throw ve;
       VISIBLE_PIDS = new Set((vis || []).map(x => typeof x === 'string' ? x : Object.values(x)[0]));
-    }
-    await syncData();
+    };
+    await Promise.all([loadTeamConfig(), ME.canUpload ? loadPeopleIndex() : null, alcance(), cargarCategoriasLocales()]);
     await loadSettings();
     await pasarAjustesLocales();
-    try{ reapplySystemRules(); }catch(e){ console.error(e); }
-    await cargarDisponibilidad();
-    await setupAi();
+    const desdeDispon = monthStartBack(QUARTER_MONTHS - 1);
+    await Promise.all([syncData(), cargarDisponibilidad(desdeDispon), setupAi()]);
+    if(!LOADED_FROM || LOADED_FROM < desdeDispon) await cargarDisponibilidad();
     filters.from = window.DEFAULT_FROM;
     updateHistoryButton();
   }catch(err){
@@ -5812,8 +5833,11 @@ async function loadTeamConfig(){
   DEFAULT_CAPACITY_FULLY_EXCLUDED = c.capacityFullyExcluded || []; CAPACITY_FULLY_EXCLUDED = new Set(DEFAULT_CAPACITY_FULLY_EXCLUDED);
   // Fecha de ingreso y % de jornada: clave solo para el admin (a los líderes la base no se la entrega)
   if(ME.role === 'owner'){
+    const ingresosP = Promise.resolve(sb.rpc('fechas_ingreso')).catch(()=>({}));
     const r = await sb.from('app_settings').select('value').eq('key', 'owner_people_settings').maybeSingle();
     PEOPLE_SETTINGS = (r.data && r.data.value) || {};
+    const { data: ing } = await ingresosP;   // without SQL 46 it stays empty
+    INGRESO_BAMBOO = new Map((ing || []).flatMap(x => x.claves.map(k => [normKey(k), x.hire_date])));
   }
   REVIEWER_ALIASES = c.reviewerAliases || {};
   OWNER_ALIASES = c.ownerAliases || {};
@@ -5829,6 +5853,7 @@ function goToTeamCoach(msgHtml){
     <a class="btn primary" href="../" style="display:block; text-align:center; text-decoration:none;">Open Team Coach</a>`);
 }
 async function denyAccess(msg){
+  SALIENDO = true; await colaCopia;
   await clearLocalCases();
   try{ await sb.auth.signOut({ scope: 'local' }); }catch(e){}
   showLogin(msg);
@@ -5861,7 +5886,7 @@ function applyRoleUi(){
   document.body.dataset.role = ME.role;
   document.body.dataset.canUpload = ME.canUpload ? '1' : '0';
   const chip = document.getElementById('userChip');
-  chip.innerHTML = `<span class="who">${esc(ME.fullName)}</span><span class="role-badge">${roleLabel(ME.role)}</span><button class="btn" id="loadHistoryBtn" style="display:none;" title="By default only this year's data is downloaded. Click to download everything.">Load full history</button><button class="btn" id="signOutBtn">Sign out</button>`;
+  chip.innerHTML = `<span class="who">${esc(ME.fullName)}</span><span class="role-badge">${roleLabel(ME.role)}</span><button class="btn" id="loadHistoryBtn" style="display:none;" title="Only the last 3 months are loaded when the page opens. Click to load everything.">Load full history</button><button class="btn" id="signOutBtn">Sign out</button>`;
   chip.style.display = 'flex';
   document.getElementById('signOutBtn').onclick = signOutAndReload;
   document.getElementById('loadHistoryBtn').onclick = ()=>window.ensureDataFrom(null);
@@ -6007,51 +6032,151 @@ async function fetchEpoch(){
 async function readSyncMeta(){
   try{ const r = await window.storage.get('meta:sync'); return r ? JSON.parse(r.value) : null; }catch(e){ return null; }
 }
-async function writeSyncMeta(m){ try{ await window.storage.set('meta:sync', JSON.stringify(m)); }catch(e){} }
+async function writeSyncMeta(m){ if(SALIENDO) return; try{ await window.storage.set('meta:sync', JSON.stringify(m)); }catch(e){} }
 
-/* ---------- date window: only recent data is downloaded by default ---------- */
-// Downloaded on first load: this calendar year (Jan 1). If the default 6-month view (plus the month before it,
-// for "vs previous month" comparisons) reaches back further — e.g. in Jan–Mar — it reaches back that far.
-function dataWindowStart(){ const n = new Date(); const jan1 = new Date(n.getFullYear(), 0, 1), back = new Date(n.getFullYear(), n.getMonth() - 6, 1); return back < jan1 ? back : jan1; }
-const DEFAULT_VIEW_MONTHS = 6;   // what the filters show by default
-const SYNC_VERSION = 6;          // 4 (Cambio 37): local copy keeps manual LOE and Deliverables Used; 5 (Cambio 39): category, ticket, repeated reworks, data-quality notice; 6 (Cambio 62): drops rows that a replaced upload had left in the local copy
+/* ---------- date window: only the last quarter is downloaded by default (Cambio 63) ---------- */
+// Loaded on opening: this month and the two before it. Older months are loaded only when a filter, a month list or an upload
+// asks for them; meanwhile the database sends them summarized per month (RESUMEN). supabase/46_panel_rapido.sql
+const QUARTER_MONTHS = 3;
+const SYNC_VERSION = 7;          // 7 (Cambio 63): the copy keeps only the last quarter. A copy of another version is downloaded again
 let LOADED_FROM = null;          // Date: data older than this is NOT in memory yet. null = everything is loaded
+let SYNC = null;                 // { epoch, lastSync } of what is in memory; null = it has to be downloaded again
+let CARGADO = false;             // the first load of this page already finished
+let SIN_PANEL = false;           // SQL 46 has not been run: rows are read as before, and from the start of the year
+let RESUMEN = null, RESUMEN_QA = null, DOCUMENTOS = null;
 const DATE_COL = { records: 'event_date', qa_records: 'date_completed' };
 function monthStartBack(n){ const d = new Date(); return new Date(d.getFullYear(), d.getMonth() - n, 1); }
-window.DEFAULT_FROM = monthStartBack(DEFAULT_VIEW_MONTHS - 1);
-function windowFilter(table, from){   // rows on/after `from`, plus rows without a date
-  const c = DATE_COL[table], iso = from.toISOString();
-  return q => q.or(`${c}.gte.${iso},${c}.is.null`);
+// The summary covers what used to be downloaded: from January 1, or 6 months back if that is earlier
+function dataWindowStart(){ const n = new Date(); const jan1 = new Date(n.getFullYear(), 0, 1), back = new Date(n.getFullYear(), n.getMonth() - 6, 1); return back < jan1 ? back : jan1; }
+function inicioVentana(){ return SIN_PANEL ? dataWindowStart() : monthStartBack(QUARTER_MONTHS - 1); }
+window.DEFAULT_FROM = monthStartBack(QUARTER_MONTHS - 1);
+
+// Column order of perf.panel_casos and perf.panel_qa. per = whose row it is; ori = what thousands of rows share (file, project, type…)
+function filaACaso([a, per, ori]){
+  return rowToRec({ dedup_key:a[1], case_id:a[4], title:a[5], event_date:a[6], loe:a[7], loe_manual:a[8], ticket:a[9], horas_repetidas_de:a[10], aviso:a[11],
+    owner_raw:per[0], import_batch_id:ori[0], source_file:ori[1], project:ori[5], work_type:ori[6], system:ori[7], categoria:ori[8], loe_ok:ori[13],
+    extra:{ ownerKey:per[1], ownerDisplay:per[2], isQueue:per[3], sourceSheet:ori[2], loadedAt:ori[3], sourceType:ori[4], originalType:ori[9], status:ori[10], account:ori[11], caseIdIsNumber:ori[12],
+      guid:a[12], description:a[13], url:a[14], deliverablesUsed:a[15], about:a[16] } });
 }
-function olderFilter(table, from, to){ // rows in [from, to)
+function filaAQa([a, per, ori]){
+  return rowToQaRec({ dedup_key:a[1], case_id:a[4], date_completed:a[5], secondary_date:a[6], fix_comment:a[7], follow_up_level:a[8], owner_raw:per[0], import_batch_id:ori[0], reviewer:ori[4],
+    qa_status:ori[6], is_na:ori[8], extra:{ ownerKey:per[1], ownerDisplay:per[2], qaComment:a[9], sourceFile:ori[1], sourceSheet:ori[2], loadedAt:ori[3], reviewerDisplay:ori[5], qaType:ori[7], caseIdIsNumber:ori[9] } });
+}
+const faltaFuncion = e => e && (e.code === 'PGRST202' || e.code === '42883');
+// Rows of a table in [desde, hasta), or only what changed after `cambios`. Each month is one request, several at a time.
+async function traer(table, { desde = null, hasta = null, sinFecha = false, cambios = null }, etiqueta){
+  if(!SIN_PANEL){
+    try{ return await traerPanel(table, { desde, hasta, sinFecha, cambios }, etiqueta); }
+    catch(e){ if(!faltaFuncion(e)) throw e; SIN_PANEL = true; console.warn('supabase/46_panel_rapido.sql has not been run: loading the slow way'); if(!CARGADO && desde && !hasta) desde = inicioVentana(); }
+  }
   const c = DATE_COL[table];
-  return q => { q = q.lt(c, to.toISOString()); return from ? q.gte(c, from.toISOString()) : q; };
+  const filtro = cambios ? null : q => {
+    if(desde && sinFecha) return q.or(`${c}.gte.${desde.toISOString()},${c}.is.null`);
+    if(desde) q = q.gte(c, desde.toISOString());
+    return hasta ? q.lt(c, hasta.toISOString()) : q;
+  };
+  const rows = await fetchPaged(table, table === 'records' ? REC_COLS : QA_COLS, cambios, etiqueta, filtro);
+  return { recs: rows.map(table === 'records' ? rowToRec : rowToQaRec), cambio: rows.reduce((m, w)=>!m || new Date(w.updated_at) > new Date(m) ? w.updated_at : m, null) };
+}
+async function traerPanel(table, { desde, hasta, sinFecha, cambios }, etiqueta){
+  const TOPE = 10000, fn = table === 'records' ? 'panel_casos' : 'panel_qa';
+  const tramos = [];
+  if(cambios) tramos.push({ p_cambios: cambios });
+  else{
+    const fin = hasta || monthStartBack(0);   // the last piece has no end: rows with a future date come too
+    let a = desde || new Date(fin.getFullYear(), fin.getMonth() - 24, 1);
+    if(!desde) tramos.push({ p_hasta: a.toISOString() });
+    for(; a < fin; a = new Date(a.getFullYear(), a.getMonth() + 1, 1)) tramos.push({ p_desde: a.toISOString(), p_hasta: new Date(a.getFullYear(), a.getMonth() + 1, 1).toISOString() });
+    if(!hasta) tramos.push({ p_desde: fin.toISOString() });
+    if(sinFecha) tramos[tramos.length - 1].p_sin_fecha = true;
+  }
+  const filas = []; let cambio = null, sig = 0;
+  await Promise.all(Array.from({ length: Math.min(4, tramos.length) }, async ()=>{
+    while(sig < tramos.length){
+      const t = tramos[sig++];
+      for(let despues = 0; ;){
+        let falta = null;
+        const d = await withRetry(async ()=>{ const r = await sb.rpc(fn, { ...t, p_despues: despues, p_tope: TOPE }); if(faltaFuncion(r.error)){ falta = r.error; return null; } if(r.error) throw r.error; return r.data; });
+        if(falta) throw falta;
+        for(const f of d.filas) filas.push([f, d.personas[f[2]], d.origenes[f[3]]]);
+        if(d.cambio && (!cambio || new Date(d.cambio) > new Date(cambio))) cambio = d.cambio;
+        if(filas.length) showImportProgress(`Loading ${etiqueta}… ${filas.length.toLocaleString('en-US')} rows`);
+        if(d.n < TOPE) break;
+        despues = d.hasta;
+      }
+    }
+  }));
+  filas.sort((x, y)=>x[0][0] - y[0][0]);   // same order as in the database, whatever month arrived first
+  return { recs: filas.map(table === 'records' ? filaACaso : filaAQa), cambio };
+}
+
+/* ---------- months that are not loaded: summary from the database ---------- */
+async function cargarResumen(){
+  if(!sb || !ME || SIN_PANEL) return;
+  const p = { p_desde: dataWindowStart().toISOString(), p_hasta: monthStartBack(QUARTER_MONTHS - 1).toISOString(), p_zona: Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/La_Paz' };
+  const [c, q, d] = await Promise.all([sb.rpc('panel_resumen', p), sb.rpc('panel_resumen_qa', p), ME.canUpload ? sb.rpc('panel_documentos') : { data: null }]);
+  if(c.error || q.error){ if(!faltaFuncion(c.error)) console.error('Monthly summary not loaded', c.error || q.error); return; }
+  const mia = r => !VISIBLE_PIDS || enMiAlcance(r);
+  RESUMEN = c.data.map(a=>canonOwner({ mes:a[0], ownerKey:a[1], ownerDisplay:a[2], ownerRaw:a[3], project:a[4], system:a[5], workType:a[6], about:a[7], sourceType:a[8], status:a[9], isQueue:a[10], categoria:a[11], n:a[12] })).filter(mia);
+  RESUMEN_QA = q.data.map(a=>canonOwner({ mes:a[0], ownerKey:a[1], ownerRaw:a[2], n:a[3] })).filter(mia);
+  if(d.data) DOCUMENTOS = d.data.map(a=>({ file:a[0], cases:a[1], qa:a[2], min:a[3] ? new Date(a[3]) : null, max:a[4] ? new Date(a[4]) : null }));
+}
+// Summary rows of the months that are not in memory (the loaded ones are counted from their records)
+function resumenAnterior(lista){
+  const l = lista === undefined ? RESUMEN : lista;
+  if(!l || !LOADED_FROM) return [];
+  const lim = monthKeyOf(LOADED_FROM);
+  return l.filter(r=>r.mes < lim);
+}
+
+/* ---------- more months, only when something asks for them ---------- */
+let CARGA_FALLIDA = null;   // what could not be loaded: not asked again until the person changes something
+const claveCarga = d => d ? d.toISOString() : 'todo';
+// First date the tab on screen needs. undefined = nothing in particular; null = the full history
+function desdeNecesario(){
+  if(currentTab === 'monthly'){ const mk = resolveMonthlyMonth(); return mk ? monthRangeFromKey(monthKeyMinus1(mk)).from : undefined; }
+  if(currentTab === 'qa'){ const rango = qaMonthFilterRange(); return rango ? rango.from : filters.from; }
+  if(currentTab === 'calidad' || currentTab === 'archivos' || currentTab === 'settings') return undefined;
+  if(currentTab === 'resumen' && filters.from && filters.to) return previousPeriod(filters.from, filters.to).from;
+  return filters.from;
+}
+function faltanMeses(){
+  if(!sb || !ME || !LOADED_FROM) return false;
+  const d = desdeNecesario();
+  if(d === undefined || (d && d >= LOADED_FROM) || CARGA_FALLIDA === claveCarga(d)) return false;
+  window.ensureDataFrom(d);
+  return true;
+}
+// "Months to show" in Capacity and By Groups: the date filter goes back with it
+function pedirMeses(n){
+  const ult = new Date(ultimoDiaConDatos() + 'T00:00:00'), desde = new Date(ult.getFullYear(), ult.getMonth() - n + 1, 1);
+  if(filters.from && filters.from > desde){ filters.from = desde; CARGA_FALLIDA = null; }
+  renderApp();
 }
 let expandChain = Promise.resolve();
-// Called when the date filter reaches further back than what is loaded. Downloads only the missing months.
+// Downloads only the missing months. Returns whether they are all there.
 window.ensureDataFrom = function(date){
-  expandChain = expandChain.then(async ()=>{
+  return expandChain = expandChain.then(async ()=>{
+    let ok = true;
     try{
       if(LOADED_FROM && (!date || date < LOADED_FROM)){
-        const to = LOADED_FROM, from = date ? new Date(date.getFullYear(), date.getMonth(), 1) : null;
+        const hasta = LOADED_FROM, desde = date ? new Date(date.getFullYear(), date.getMonth(), 1) : null;
         showImportProgress('Loading older data…');
-        const recRows = await fetchPaged('records', REC_COLS, null, 'older cases', olderFilter('records', from, to));
-        const qaRows  = await fetchPaged('qa_records', QA_COLS, null, 'older QA reviews', olderFilter('qa_records', from, to));
-        recRows.forEach(w=>{ const r = rowToRec(w); STORE[r.dedupKey] = r; });
-        qaRows.forEach(w=>{ const r = rowToQaRec(w); QA_STORE[r.dedupKey] = r; });
-        LOADED_FROM = from;
-        const meta = (await readSyncMeta()) || {};
-        await writeSyncMeta({ ...meta, loadedFrom: LOADED_FROM ? LOADED_FROM.toISOString() : null });
-        showImportProgress('Saving a local copy…'); await persistAll(true);
+        const [recs, qas] = await Promise.all([traer('records', { desde, hasta }, 'older cases'), traer('qa_records', { desde, hasta }, 'older QA reviews')]);
+        recs.recs.forEach(r=>{ STORE[r.dedupKey] = r; });
+        qas.recs.forEach(r=>{ QA_STORE[r.dedupKey] = r; });
+        LOADED_FROM = desde;
+        reapplySystemRules();
         await cargarDisponibilidad();
       }
     }catch(err){
+      ok = false; CARGA_FALLIDA = claveCarga(date);
       console.error('Loading older data failed', err);
       showSaveNotice('Could not load older data: ' + errText(err), true);
     }finally{ hideImportProgress(); updateHistoryButton(); }
     try{ renderApp(); }catch(e){ console.error(e); }
+    return ok;
   });
-  return expandChain;
 };
 function updateHistoryButton(){
   const b = document.getElementById('loadHistoryBtn'); if(!b) return;
@@ -6108,31 +6233,41 @@ async function loadFilesLog(){
     count: b.row_count || 0, excluded: b.excluded || 0, importedAt: new Date(b.created_at), batchId: b.batch_id, incompleta: b.completa === false }));
 }
 
+async function olvidarCopia(){ SYNC = null; await colaCopia; await writeSyncMeta({}); }   // the next syncData downloads everything again
 async function syncData(){
   showImportProgress('Loading your data…');
   try{
-    await loadAll(); // this person's local copy (fast); also restores their local-only AI categories
-    const epoch = await fetchEpoch();
-    const meta = await readSyncMeta();
-    const full = !meta || meta.epoch !== epoch || !meta.lastSync || meta.v !== SYNC_VERSION;
+    await colaCopia;
+    const [epoch, meta] = await Promise.all([fetchEpoch(), CARGADO ? null : readSyncMeta()]);
+    let guardar = false;
+    if(!CARGADO && meta && meta.v === SYNC_VERSION && meta.epoch === epoch && meta.lastSync && meta.loadedFrom){
+      await loadAll();   // this person's local copy
+      if(meta.n && Object.keys(STORE).length === meta.n[0] && Object.keys(QA_STORE).length === meta.n[1]){ SYNC = { epoch, lastSync: meta.lastSync }; LOADED_FROM = new Date(meta.loadedFrom); }
+    } else if(SYNC && SYNC.epoch !== epoch) SYNC = null;
+    const full = !SYNC;
     // 5-minute overlap so rows committed around the last sync are never missed (re-applying is harmless)
-    const since = full ? null : new Date(new Date(meta.lastSync).getTime() - 5 * 60 * 1000).toISOString();
-    const cutoff = dataWindowStart();
-    const loadedFrom = full ? cutoff : (meta.loadedFrom ? new Date(meta.loadedFrom) : null);
-    const recRows = await fetchPaged('records', REC_COLS, since, 'cases', full ? windowFilter('records', cutoff) : null);
-    const qaRows  = await fetchPaged('qa_records', QA_COLS, since, 'QA reviews', full ? windowFilter('qa_records', cutoff) : null);
-    if(full){ STORE = {}; QA_STORE = {}; } // only after everything was fetched, so a failed load never leaves the page empty
-    recRows.forEach(w=>{ const r = rowToRec(w); STORE[r.dedupKey] = r; });
-    qaRows.forEach(w=>{ const r = rowToQaRec(w); QA_STORE[r.dedupKey] = r; });
-    if(ME.role !== 'contractor') await loadFilesLog();
-    let maxTs = (!full && meta.lastSync) ? new Date(meta.lastSync) : null;
-    recRows.concat(qaRows).forEach(w=>{ const t = new Date(w.updated_at); if(!maxTs || t > maxTs) maxTs = t; });
-    if(full || recRows.length || qaRows.length){
-      showImportProgress('Saving a local copy for faster loading next time…');
-      await persistAll(true);
+    const que = full ? { desde: CARGADO ? LOADED_FROM : inicioVentana(), sinFecha: true }
+      : { cambios: new Date(new Date(SYNC.lastSync).getTime() - 5 * 60 * 1000).toISOString() };
+    const [recs, qas] = await Promise.all([traer('records', que, 'cases'), traer('qa_records', que, 'QA reviews'),
+      cargarResumen(), ME.role !== 'contractor' ? loadFilesLog() : null]);
+    if(full){ // only after everything was fetched, so a failed load never leaves the page empty
+      STORE = {}; QA_STORE = {}; guardar = true;
+      if(!CARGADO) LOADED_FROM = inicioVentana();
     }
-    LOADED_FROM = loadedFrom;
-    await writeSyncMeta({ v: SYNC_VERSION, epoch, lastSync: (maxTs || new Date()).toISOString(), loadedFrom: loadedFrom ? loadedFrom.toISOString() : null });
+    // A changed row can have an old date: it only stays if its month is loaded
+    const poner = (dest, r, d)=>{ if(d && LOADED_FROM && d < LOADED_FROM) delete dest[r.dedupKey]; else dest[r.dedupKey] = r; };
+    recs.recs.forEach(r=>poner(STORE, r, r.date));
+    qas.recs.forEach(r=>poner(QA_STORE, r, r.dateCompleted));
+    if(!full && !CARGADO && LOADED_FROM < inicioVentana()){   // a new month started since the copy was saved
+      LOADED_FROM = inicioVentana(); guardar = true;
+      Object.values(STORE).forEach(r=>poner(STORE, r, r.date)); Object.values(QA_STORE).forEach(r=>poner(QA_STORE, r, r.dateCompleted));
+    }
+    const ultimo = [full ? null : SYNC.lastSync, recs.cambio, qas.cambio].filter(Boolean).map(x=>new Date(x)).sort((a, b)=>b - a)[0];
+    if(recs.recs.length || qas.recs.length || (SYNC && SYNC.sucia)) guardar = true;
+    SYNC = { epoch, lastSync: (ultimo || new Date()).toISOString() };
+    CARGADO = true;
+    reapplySystemRules();
+    if(guardar) persistAll(true);   // in the background: the page doesn't wait for it
   } finally {
     hideImportProgress();
   }
@@ -6223,7 +6358,7 @@ async function pushImportToSupabase(pi){
       + '\n\nGo to "Files loaded", press Undo on this upload to put everything back as it was, and then upload the file again.');
     // The page reloads its data: what it had in memory no longer matches the database
     closeModal();
-    try{ await writeSyncMeta({}); await syncData(); renderApp(); }
+    try{ await olvidarCopia(); await syncData(); renderApp(); }
     catch(e){ console.error(e); showSaveNotice('The upload did not finish. Reload the page, then undo it in Files loaded.', true); }
     return false;
   }finally{
@@ -6231,12 +6366,9 @@ async function pushImportToSupabase(pi){
   }
 }
 
+// The local copy takes the new epoch when it is written again (persistAll), never before: it still has the old rows
 async function refreshSyncEpochAfterOwnChange(){
-  try{
-    const epoch = await fetchEpoch();
-    const meta = await readSyncMeta();
-    await writeSyncMeta({ ...(meta || {}), epoch, lastSync: (meta && meta.lastSync) || new Date().toISOString() });
-  }catch(e){}
+  try{ const epoch = await fetchEpoch(); if(SYNC) SYNC = { ...SYNC, epoch, sucia: true }; }catch(e){ SYNC = null; }
 }
 
 /* =====================================================================

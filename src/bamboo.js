@@ -9,6 +9,7 @@ import { useState, useMemo } from "preact/hooks";
 import htm from "htm";
 import { useApp, t, toast, Modal, Empty, Busy, PersonLink, getLang, srv, Tx, txAhora, diaDe } from "./app.js";
 import { CargaFeriados } from "./feriados_carga.js";
+import { diasParaFeriado, habilesDe, hayCoverage } from "./coverage.js";
 
 const html = htm.bind(h);
 
@@ -946,19 +947,22 @@ function FeriadosEquipo() {
   </div>`;
 }
 
+// Cambio 63: siempre a un día hábil del mismo mes que no haya pasado (lo valida también la base). Si no queda ninguno, decide el líder.
 function MoverFeriado({ e, info, onDone, onCancel }) {
-  const { api } = useApp();
+  const ctx = useApp(), { api } = ctx;
   const opciones = info.lista.filter((h) => !h.movida);
   const proximo = opciones.find((h) => h.day >= hoyLocal()) ?? opciones[opciones.length - 1];
   const [orig, setOrig] = useState(proximo?.day ?? "");
   const [nuevo, setNuevo] = useState("");
   const [nota, setNota] = useState("");
   const [busy, setBusy] = useState(false);
+  const ocupados = new Set(info.lista.filter((h) => h.day !== orig).map((h) => h.movida?.new_day ?? h.day));
+  const libres = orig ? diasParaFeriado(hayCoverage(ctx) ? ctx.cov : null, e.person_id, orig).filter((d) => !ocupados.has(d)) : [];
+  const dias = libres.length || !orig ? libres : habilesDe(orig.slice(0, 7)).filter((d) => d !== orig && !ocupados.has(d));
+  const mes = orig ? MESES()[Number(orig.slice(5, 7)) - 1] : "";
   const guardar = async (ev) => {
     ev.preventDefault();
     if (!orig || !nuevo) return toast(t("Elige el feriado y la nueva fecha."), "bad");
-    if (orig === nuevo) return toast(t("La nueva fecha tiene que ser distinta."), "bad");
-    if (weekday(nuevo) >= 5) return toast(t("La nueva fecha cae en fin de semana."), "bad");
     setBusy(true);
     try { await api.insert("holiday_moves", [{ bamboo_id: e.bamboo_id, original_day: orig, new_day: nuevo, note: nota.trim() || null }]); await onDone(); }
     catch (x) { toast(x.message.includes("duplicate") ? t("Ese feriado ya tiene un cambio de fecha.") : x.message, "bad"); }
@@ -966,10 +970,12 @@ function MoverFeriado({ e, info, onDone, onCancel }) {
   };
   if (!opciones.length) return html`<p class="small muted">${t("No quedan feriados por mover este año.")} <button class="link small" onClick=${onCancel}>${t("Cerrar")}</button></p>`;
   return html`<form class="hb-form row" onSubmit=${guardar}>
-    <label>${t("Feriado")}<select value=${orig} onChange=${(ev) => setOrig(ev.target.value)}>${opciones.map((h) => html`<option value=${h.day}>${mini(h.day)} · ${h.name}</option>`)}</select></label>
-    <label>${t("Nueva fecha")}<input type="date" value=${nuevo} onInput=${(ev) => setNuevo(ev.target.value)} /></label>
+    <label>${t("Feriado")}<select value=${orig} onChange=${(ev) => { setOrig(ev.target.value); setNuevo(""); }}>${opciones.map((h) => html`<option value=${h.day}>${mini(h.day)} · ${h.name}</option>`)}</select></label>
+    <label>${t("Nueva fecha")}<select value=${nuevo} onChange=${(ev) => setNuevo(ev.target.value)}><option value="">${t("Elige un día")}</option>${dias.map((d) => html`<option value=${d}>${DIAS_LARGOS()[weekday(d)]} ${mini(d)}</option>`)}</select></label>
     <label class="grow">${t("Motivo")}<input value=${nota} onInput=${(ev) => setNota(ev.target.value)} placeholder=${t("Ej.: a pedido del cliente")} /></label>
     <div class="row end"><button type="button" onClick=${onCancel}>${t("Cancelar")}</button><button class="primary" disabled=${busy}>${t("Guardar cambio")}</button></div>
+    ${orig && (libres.length ? html`<p class="small muted">${t("Solo días hábiles de {m} que no pasaron, antes o después del feriado.", { m: mes })}</p>`
+      : html`<p class="small warn">${t("No quedan días hábiles libres en {m}. Decide tú: elige cualquier día hábil de ese mes, aunque haya pasado, o deja el feriado en su fecha.", { m: mes })}</p>`)}
     <p class="small muted">${t("En Horas, el {a} pasa a ser día normal y la nueva fecha queda libre con una nota. Queda registrado quién lo cambió.", { a: orig ? mini(orig) : "—" })}</p>
   </form>`;
 }

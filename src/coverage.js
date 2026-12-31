@@ -31,6 +31,14 @@ export function habilesDe(mes) {
   return out;
 }
 
+/** Cambio 63: días a los que una persona puede mover un feriado: hábiles del mismo mes, antes o después, desde hoy, sin otro feriado,
+ *  PTO ni coverage. Misma regla que privado.dias_para_feriado (SQL 46), que es la que manda. */
+export function diasParaFeriado(cov, id, original) {
+  const ix = cov?.available ? indice(cov) : null, hoy = today();
+  const otro = (d) => { const f = ix?.feriadoDe(id, d); return f && (f.original ?? f.day) !== original; };
+  return habilesDe(original.slice(0, 7)).filter((d) => d >= hoy && d !== original && !otro(d) && !ix?.enCoverage(id, d) && !ix?.conPto(id, d));
+}
+
 /** El día de hoy, que avanza solo aunque la app quede abierta. */
 function useHoy() {
   const [d, setD] = useState(today());
@@ -178,8 +186,11 @@ function MisFeriados() {
 function MoverMiFeriado({ f, onClose }) {
   const { api, cov, reloadCov, reloadBamboo, me } = useApp();
   const [dia, setDia] = useState(""), [busy, setBusy] = useState(false);
-  const ix = indice(cov), yo = me.person_id, hoy = today();
-  const libres = habilesDe(f.day.slice(0, 7)).filter((d) => d >= hoy && d !== f.day && !ix.enCoverage(yo, d) && !ix.feriadoDe(yo, d) && !ix.conPto(yo, d));
+  const yo = me.person_id;
+  const libres = diasParaFeriado(cov, yo, f.original ?? f.day), mes = fecha(f.day, { month: "long" });
+  const [avisado, setAvisado] = useState(false);
+  // Cambio 63: sin días, decide el líder. El aviso le llega una sola vez por feriado (sin el SQL 46, solo se ve el texto)
+  useEffect(() => { if (!libres.length) api.rpc("coverage_feriado_sin_dias", { p_dia: f.day }).then((r) => setAvisado(r === true), () => {}); }, []);
   const guardar = async () => {
     setBusy(true);
     try { await api.rpc("coverage_mover_feriado", { p_dia: f.day, p_nuevo: dia }); toast(t("Feriado movido al {d}. Se verá en Horas en la próxima actualización.", { d: diaCorto(dia) })); await reloadCov(); reloadBamboo(); onClose(); }
@@ -189,7 +200,7 @@ function MoverMiFeriado({ f, onClose }) {
     <p>${t("{n} ({d}): ese día trabajas en coverage. ¿Qué día lo tomas?", { n: f.nombre, d: diaCorto(f.day) })}</p>
     ${libres.length ? html`<div class="cv-elegir" role="group" aria-label=${t("Día")}>${libres.map((d) => html`<button key=${d} class=${dia === d ? "primary" : ""} aria-pressed=${dia === d} onClick=${() => setDia(d)}>${diaCorto(d)}</button>`)}</div>
       <p class="small muted">${t("Se guarda directo. Tu líder recibe un aviso y puede revertirlo.")}</p>`
-      : html`<p class="warn">${t("No quedan días libres este mes. Habla con tu líder.")}</p>`}
+      : html`<p class="warn">${avisado ? t("No quedan días hábiles libres en {m}. Ya le avisamos a tu líder para que decida.", { m: mes }) : t("No quedan días hábiles libres en {m}. Habla con tu líder para que decida.", { m: mes })}</p>`}
     <div class="row end mt"><button onClick=${onClose}>${t("Cancelar")}</button><button class="primary" disabled=${!dia || busy} onClick=${guardar}>${t("Mover feriado")}</button></div>
   <//>`;
 }
@@ -209,7 +220,8 @@ function FeriadosDelGrupo({ mes }) {
     try { await api.rpc("coverage_revertir_feriado", { p_move: f.move_id }); toast(t("Cambio revertido")); await reloadCov(); reloadBamboo(); } catch (x) { toast(x.message, "bad"); }
   };
   return html`<section class="block"><h2>${t("Feriados y coverage de tu gente")}</h2><ul class="cv-lista">
-    ${faltan.map((f) => html`<li key=${"f" + f.person_id + f.day}><${Persona} p=${ix.gente.get(f.person_id)} /><span class="small">${t("En coverage en su feriado ({n}, {d}). Falta elegir otro día.", { n: f.nombre, d: diaCorto(f.day) })}</span></li>`)}
+    ${faltan.map((f) => html`<li key=${"f" + f.person_id + f.day}><${Persona} p=${ix.gente.get(f.person_id)} /><span class="small">${diasParaFeriado(cov, f.person_id, f.original ?? f.day).length ? t("En coverage en su feriado ({n}, {d}). Falta elegir otro día.", { n: f.nombre, d: diaCorto(f.day) })
+      : html`<b>${t("En coverage en su feriado ({n}, {d}) y sin días libres ese mes. Decide tú.", { n: f.nombre, d: diaCorto(f.day) })}</b> <a href="#/reglas">${t("Mover el feriado")}</a>`}</span></li>`)}
     ${movidos.map((f) => html`<li key=${f.move_id}><${Persona} p=${ix.gente.get(f.person_id)} />
       <span class="small">${t("{n}: del {a} al {b}", { n: f.nombre, a: diaCorto(f.original), b: diaCorto(f.day) })}${!ix.enCoverage(f.person_id, f.original) ? html` <span class="pill hb-warn">${t("ya no está en coverage ese día")}</span>` : ""}</span>
       <button class="small" onClick=${() => revertir(f)}>${t("Revertir")}</button></li>`)}

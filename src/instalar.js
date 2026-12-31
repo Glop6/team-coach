@@ -32,23 +32,60 @@ const avisar = () => subs.forEach((f) => f());
 const usarEstado = () => { const [, set] = useState(0); useEffect(() => { const f = () => set((x) => x + 1); subs.add(f); return () => subs.delete(f); }, []); };
 export const registro = () => reg ?? (navigator.serviceWorker ? navigator.serviceWorker.ready : Promise.reject(new Error("sin service worker")));
 
+// Cambio 63: la versión nueva entra sola al abrir la app o al volver después de 10 minutos, nunca encima de algo sin guardar.
+// Fuera de esos momentos, o si hay algo escrito, queda el botón "Actualizar".
+const AUSENTE = 10 * 60000, MARGEN = 30000;   // MARGEN: cuánto se espera a que termine de bajar después de abrir o volver
+let hastaCuando = 0, seFue = 0, usada = false, reintento = null;
+const inicial = new Map();   // campo → lo que tenía antes de que la persona lo tocara
+const valorDe = (el) => (el.isContentEditable ? el.textContent : el.type === "checkbox" || el.type === "radio" ? String(el.checked) : el.value);
+const esTexto = (el) => el.isContentEditable || el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !["checkbox", "radio", "button", "submit", "range"].includes(el.type));
+function recordar(e) {
+  const el = e.target;
+  if (el?.matches?.("input,textarea,select,[contenteditable]") && !inicial.has(el)) inicial.set(el, valorDe(el));
+}
+/** ¿Hay una ventana abierta, algo escrito o elegido en un formulario, o algo guardándose? */
+export function haySinGuardar() {
+  if (document.querySelector(".modal-bg")) return true;
+  for (const [el, v] of inicial) {
+    if (!el.isConnected) inicial.delete(el);
+    else if (valorDe(el) !== v && (esTexto(el) || el.closest("form"))) return true;
+  }
+  return usada && !!document.querySelector(".busy");
+}
+function intentarSola() {
+  clearTimeout(reintento);
+  if (!hayNueva || recargando || Date.now() > hastaCuando || !navigator.onLine) return;
+  if (haySinGuardar()) { reintento = setTimeout(intentarSola, 1000); return; }
+  // Por si una versión no llegara a entrar: nunca dos recargas solas seguidas
+  try { if (Date.now() - Number(sessionStorage.getItem("tc-actualizada") || 0) < 60000) return; sessionStorage.setItem("tc-actualizada", Date.now()); } catch (_) { return; }
+  actualizar();
+}
+const abrirMargen = () => { hastaCuando = Date.now() + MARGEN; intentarSola(); };
+
 export function iniciarApp() {
   addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); promptInstalar = e; avisar(); });
   addEventListener("appinstalled", () => { promptInstalar = null; avisar(); });
   if (!("serviceWorker" in navigator)) return;
   const sw = navigator.serviceWorker;
   const teniaVersion = !!sw.controller;
-  // Otra ventana pulsó "Actualizar": esta avisa, pero nunca se recarga sola
-  sw.addEventListener("controllerchange", () => { if (recargando) location.reload(); else if (teniaVersion) { hayNueva = true; avisar(); } });
+  for (const ev of ["focusin", "pointerdown", "beforeinput"]) document.addEventListener(ev, recordar, true);
+  for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, () => { usada = true; }, true);
+  abrirMargen();
+  // Otra ventana se actualizó: esta avisa y se pone al día cuando la persona vuelva a ella
+  sw.addEventListener("controllerchange", () => { if (recargando) location.reload(); else if (teniaVersion) { hayNueva = true; avisar(); if (document.visibilityState === "hidden") hastaCuando = 0; } });
   sw.addEventListener("message", (e) => { if (e.data?.tipo === "ir" && /^#\//.test(e.data.hash)) location.hash = e.data.hash; });
   sw.register("sw.js", { updateViaCache: "none" }).then((r) => {
     reg = r;
-    const revisar = () => { if (r.waiting && sw.controller) { hayNueva = true; avisar(); } };
+    const revisar = () => { if (r.waiting && sw.controller) { hayNueva = true; avisar(); intentarSola(); } };
     revisar();
     r.addEventListener("updatefound", () => r.installing?.addEventListener("statechange", revisar));
     const buscar = () => { if (navigator.onLine) r.update().catch(() => {}); };
     setInterval(buscar, 30 * 60000);
-    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") buscar(); });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible") { seFue = Date.now(); hastaCuando = 0; return; }
+      buscar();
+      if (seFue && Date.now() - seFue > AUSENTE) abrirMargen();
+    });
   }).catch(() => {});   // sin service worker la app sigue funcionando como página normal
 }
 

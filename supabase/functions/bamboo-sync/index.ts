@@ -824,7 +824,7 @@ export async function enParalelo<T>(ids: string[], fn: (id: string) => Promise<T
 }
 
 async function empleados(api: Api) {
-  const campos = ["id", "displayName", "workEmail", "supervisorEId", "country", "location", "status", "employmentHistoryStatus", "terminationDate", "jobTitle"];
+  const campos = ["id", "displayName", "workEmail", "supervisorEId", "country", "location", "status", "employmentHistoryStatus", "terminationDate", "jobTitle", "hireDate"];
   try {
     const data = await api("POST", "/reports/custom?format=JSON&onlyCurrent=true", { title: "team-coach", fields: campos });
     const lista = data?.employees ?? [];
@@ -1059,6 +1059,13 @@ export async function sincronizar(db: any, api: Api, opts: { aiKey?: string; aiM
   const { data: viejosEmp, error: e35 } = await db.from("bamboo_employees").select("bamboo_id,left_at");
   await porLotes(e35 ? empRows : empRows.map((r) => ({ ...r, left_at: null, job_title: (r.bamboo_id === yo ? yoEmp : equipo.get(r.bamboo_id))?.jobTitle || null })),
     200, (l) => db.from("bamboo_employees").upsert(l));
+  // Cambio 63: fecha de ingreso, para cuando está vacía en Settings del panel. En tabla aparte: los líderes leen bamboo_employees y no la ven.
+  const ingresos = [...ids.map((id) => equipo.get(id)), ...(yoEmp ? [{ ...yoEmp, id: yo }] : [])]
+    .filter((e: any) => /^[12]\d{3}-\d\d-\d\d$/.test(e?.hireDate ?? "")).map((e: any) => ({ bamboo_id: String(e.id), hire_date: e.hireDate, updated_at: new Date().toISOString() }));
+  if (ingresos.length) {
+    const { error } = await db.from("bamboo_ingresos").upsert(ingresos);
+    if (error) avisos.push(/bamboo_ingresos/.test(error.message) ? "Fecha de ingreso: falta correr 46_panel_rapido.sql" : `Fecha de ingreso: ${error.message}`);
+  }
   let novedades = { nuevas: 0, inactivadas: 0 };
   if (e35) avisos.push("Personas: falta correr 35_personas_bamboo.sql");
   else {
