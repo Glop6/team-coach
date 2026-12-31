@@ -535,6 +535,19 @@ export function alcance(empleados: any[], yo: string, rules: Rules, hoy: string)
 /** Días a revisar: desde el 1 del mes anterior hasta el fin del mes en curso (hora local).
  *  Los días que todavía no vencen quedan "en plazo"; así se puede verificar el mes completo
  *  cuando la gente registra por adelantado (por ejemplo, el 23 o 25 de cada mes). */
+/** Cambio 65: registros de horas (de cualquier proyecto) y cuántos están aprobados en Bamboo, por persona y mes.
+ *  null = Bamboo no devolvió el estado de aprobación: no se guarda nada, para no mostrar "sin aprobar" sin saberlo. */
+export function resumenAprobacion(entradas: any[], ids: string[], meses: string[]) {
+  const con = (entradas ?? []).filter((e) => (e.hours === null || e.hours === undefined ? !!(e.start && e.end) : _num(e.hours) > 0));
+  if (con.some((e) => typeof e.approved !== "boolean")) return null;
+  const out = new Map(ids.flatMap((id) => meses.map((m) => [`${id}|${m}`, { bamboo_id: id, mes: `${m}-01`, registros: 0, aprobados: 0 }] as const)));
+  for (const e of con) {
+    const x = out.get(`${e.employeeId}|${String(e.date).slice(0, 7)}`);
+    if (x) { x.registros++; if (e.approved) x.aprobados++; }
+  }
+  return [...out.values()];
+}
+
 export function rango(hoy: string) {
   const y = Number(hoy.slice(0, 4)), m = Number(hoy.slice(5, 7));
   const ini = m === 1 ? `${y - 1}-12-01` : `${y}-${String(m - 1).padStart(2, "0")}-01`;
@@ -1110,6 +1123,15 @@ export async function sincronizar(db: any, api: Api, opts: { aiKey?: string; aiM
   const nuevos = new Set(dayRows.map((r) => `${r.bamboo_id}|${r.day}`));
   const sobran = [...previos.keys()].filter((k) => !nuevos.has(k));
   for (const k of sobran) { const [b, d] = k.split("|"); await db.from("bamboo_days").delete().eq("bamboo_id", b).eq("day", d); }
+
+  // Cambio 65: horas aprobadas por mes
+  const aprob = resumenAprobacion(entradas, ids, [...new Set(dias.map((d) => d.slice(0, 7)))]);
+  if (!aprob) avisos.push("Horas aprobadas: Bamboo no devolvió el estado de aprobación");
+  else {
+    const sello = new Date().toISOString();
+    try { await porLotes(aprob.map((r) => ({ ...r, updated_at: sello })), 500, (l) => db.from("bamboo_aprobacion").upsert(l)); }
+    catch (e) { avisos.push(/bamboo_aprobacion/.test((e as Error).message) ? "Horas aprobadas: falta correr 48_horas_aprobadas.sql" : `Horas aprobadas: ${(e as Error).message}`); }
+  }
 
   // Cambio 56: próximas semanas. Si Bamboo no responde o falta el SQL 39, se deja lo que había y se avisa.
   let proximosHasta: string | null = null;

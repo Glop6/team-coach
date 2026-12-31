@@ -208,7 +208,7 @@ export function createApi() {
       const d = new Date();
       const desde = new Date(d.getFullYear(), d.getMonth() - 2, 1).toISOString().slice(0, 10);
       try {
-        const [employees, days, goals, training, pto, log] = await Promise.all([
+        const [employees, days, goals, training, pto, log, aprobacion] = await Promise.all([
           todo(() => sb.from("bamboo_employees").select("*").order("bamboo_id")),
           // La persona del equipo carga todo su historial (solo sus días); líderes y Gus, los últimos meses
           todo(() => (member ? sb.from("bamboo_days").select("*") : sb.from("bamboo_days").select("*").gte("day", desde)).order("bamboo_id").order("day")),
@@ -218,9 +218,11 @@ export function createApi() {
           // Cambio 21: el registro completo solo lo ve Gus; los demás, la última actualización (si falta el SQL 15, una lista vacía)
           admin ? sb.from("bamboo_sync_log").select("*").order("started_at", { ascending: false }).limit(15).then(check)
             : sb.rpc("last_sync").then(({ data, error }) => (error ? sb.from("bamboo_sync_log").select("finished_at,ok").eq("ok", true).order("finished_at", { ascending: false }).limit(1).then(({ data: d }) => d ?? []) : data ?? [])),
+          // Cambio 65: horas aprobadas en Bamboo. Sin el SQL 48, queda vacío y la columna no aparece.
+          member ? [] : todo(() => sb.from("bamboo_aprobacion").select("bamboo_id,mes,registros,aprobados").gte("mes", desde).order("bamboo_id").order("mes")).catch(() => []),
         ]);
         // Cambio 52: quien ya salió conserva su historial, pero no aparece en Horas ni en Reglas
-        const out = { available: true, employees: employees.filter((e) => !e.left_at), salieron: employees.filter((e) => e.left_at), days, goals, training, pto, log };
+        const out = { available: true, employees: employees.filter((e) => !e.left_at), salieron: employees.filter((e) => e.left_at), days, goals, training, pto, log, aprobacion };
         // Feriados y cambios por persona: los ven todos los líderes (si las tablas aún no existen, quedan vacíos)
         const suave = (t, orden) => todo(() => (orden ? sb.from(t).select("*").order(orden, { ascending: false }) : sb.from(t).select("*"))).catch(() => []);
         const [holidays, config, choices, moves] = await Promise.all([suave("rule_holidays"), suave("rule_config"), suave("holiday_choices"), suave("holiday_moves")]);
@@ -273,7 +275,7 @@ export function createApi() {
       const desde = mes(-3).toISOString().slice(0, 10), hasta = new Date(mes(4) - 86400000).toISOString().slice(0, 10);
       const todo = async (q) => { const out = []; for (let i = 0; ; i += 1000) { const x = check(await q().range(i, i + 999)) ?? []; out.push(...x); if (x.length < 1000) return out; } };
       try {
-        const [gente, dias, turnos, dailies, fuera, feriados, dailiesPto, cfg, puede] = await Promise.all([
+        const [gente, dias, turnos, dailies, fuera, feriados, dailiesPto, cfg, puede, ptoGrupos] = await Promise.all([
           this.rpc("coverage_gente"),
           todo(() => sb.from("coverage_dias").select("day,motivo").gte("day", desde).order("day")),
           todo(() => sb.from("coverage_turnos").select("*").gte("day", desde).order("day").order("person_id")),
@@ -283,8 +285,9 @@ export function createApi() {
           this.rpc("dailies_con_pto"),
           sb.from("app_config").select("value").eq("key", "coverage").maybeSingle().then(check),
           this.rpc("can_assign"),
+          this.rpcTodo("coverage_grupos_pto").catch(() => null),   // Cambio 64: sin el SQL 47 no hay filtro y se ve todo el PTO
         ]);
-        const out = { available: true, desde, hasta, gente: gente ?? [], dias, turnos, dailies, fuera, feriados, dailiesPto: dailiesPto ?? [], umbral: cfg?.umbral ?? 80, puede: !!puede, metas: [], cargas: [], cambios: [] };
+        const out = { available: true, ptoGrupos: ptoGrupos?.length ? ptoGrupos.map((x) => x.person_id ?? x) : null, desde, hasta, gente: gente ?? [], dias, turnos, dailies, fuera, feriados, dailiesPto: dailiesPto ?? [], umbral: cfg?.umbral ?? 80, puede: !!puede, metas: [], cargas: [], cambios: [] };
         if (puede) [out.metas, out.cargas, out.cambios] = await Promise.all([
           todo(() => sb.from("coverage_metas").select("*").gte("day", desde).order("day")),
           sb.from("coverage_cargas").select("id,at,by_name,file_name,meses,dias,undone_at").order("at", { ascending: false }).limit(12).then(check),

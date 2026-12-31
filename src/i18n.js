@@ -189,6 +189,21 @@ export const EN = {
   "El número grande cuenta solo a quienes la tienen como área primaria; debajo, secundarios · terciarios · cuaternarios.": "The large number counts only people with it as their primary area; below, secondary · tertiary · quaternary.",
   "Días con un área baja": "Days with a low area",
   "Abrir la tabla de áreas": "Open the area table",
+  // Cambio 65: horas aprobadas en Bamboo
+  "Solo sin aprobar": "Only unapproved",
+  "Sin horas registradas en Bamboo este mes": "No hours logged in Bamboo this month",
+  "Horas del mes aprobadas en Bamboo": "Hours for this month approved in Bamboo",
+  "{a} de {n} registros aprobados en Bamboo": "{a} of {n} entries approved in Bamboo",
+  // Cambio 64: choques de coverage con PTO y filtro de equipos
+  "1 choque sin resolver": "1 unresolved clash",
+  "{n} choques sin resolver": "{n} unresolved clashes",
+  "Choque con PTO sin resolver": "Unresolved PTO clash",
+  "{n} está en coverage, pero tiene PTO aprobado": "{n} is on coverage but has approved PTO",
+  "Tienes PTO un día de coverage; tu lead lo va a reasignar": "You have PTO on a coverage day; your lead will reassign it",
+  "{n} deja de ser el IC, pero sigue en coverage ese día con PTO. Para resolver el choque, elige a alguien que no esté ese día.": "{n} is no longer the IC but is still on coverage that day with PTO. To resolve the clash, choose someone who isn't on that day.",
+  "Equipos que se ven en PTO": "Teams shown in PTO",
+  "PTO: equipos del cliente": "PTO: client teams",
+  "Ver todos los equipos": "Show all teams",
   // Cambio 57: coverage
   "Tu próximo coverage": "Your next coverage",
   "Eres el IC": "You're the IC",
