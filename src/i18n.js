@@ -1,5 +1,11 @@
 // Traducciones al inglés (Cambio 6). La clave es el texto en español.
 export const EN = {
+  // Cambio 66
+  "No se pudo actualizar. Ves los datos guardados el {d}.": "Couldn't update. You're seeing the data saved on {d}.",
+  "No se pudo cargar: {p}. Lo demás está completo.": "Couldn't load: {p}. Everything else is complete.",
+  "No se pudo actualizar: {p}. Ves los datos anteriores.": "Couldn't update: {p}. You're seeing the previous data.",
+  "Horario": "Schedule",
+  "Equipos": "Teams",
   // Cambio 61
   "No se pudieron cargar los datos.": "Couldn't load the data.",
   "Reintentando…": "Trying again…",

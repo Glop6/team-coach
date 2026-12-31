@@ -7,7 +7,8 @@ import { organize, TEMPLATE_ONE, TEMPLATE_GROUP } from "./organize.js";
 import { HorasView, ReglasView, BambooPersonBlock, MisHoras, MiDesarrollo } from "./bamboo.js";
 import { IncidenciasView, IncidenciasPersona, conteoMes, umbral, nuevas, vistoDesde, esMia, nombreDe, esKudos, IncidentForm } from "./incidencias.js";
 import { MiEspacio, MisIncidencias, MisReuniones, MisPendientes, MisNotas } from "./persona.js";
-import { RendimientoInicio, RendimientoGrupo, RendimientoPersona, hayRendimiento, rangoPerf } from "./rendimiento.js";
+import { RendimientoInicio, RendimientoGrupo, RendimientoPersona, hayRendimiento } from "./rendimiento.js";
+import { usePerf } from "./perf_carga.js";
 import { AsignarBtn, AsigPanel, AsigPersona, EtiquetaAsig, campanaAsig, AsignarModal, AbrirAsignacion, puedeAsignar, asigDe } from "./asignaciones.js";
 import { PrepV2, LiderazgoPersona } from "./prep.js";
 import { PrepGrupalPage, PrepGrupoBtn, PrepGrupalLinks } from "./prep_grupal.js";
@@ -2328,36 +2329,9 @@ function Shell({ api, session, onLang }) {
   const reloadTips = useCallback(async () => setTips(api.loadTips ? await api.loadTips() : { available: false, error: "demo" }), []);
   const reloadPedidos = useCallback(async () => setPedidos(api.loadPedidos ? await api.loadPedidos() : { available: false, error: "demo" }), []);
   useEffect(() => { if (data) { reloadTips(); reloadPedidos(); } }, [data]);
-  // Cambio 28: rendimiento (perf). Se carga aparte.
-  // Cambio 61: antes se pedía una sola vez y, si fallaba, la sección desaparecía del menú hasta recargar. Ahora se reintenta
-  // (15 s como máximo por intento), y otra vez al volver la conexión o al abrir la app. Lo ya cargado nunca se borra.
-  const [perf, setPerf] = useState(null);
-  const perfOk = useRef(false), perfVuelta = useRef(0);
-  const reloadPerf = useCallback(async () => {
-    if (!api.loadPerf) return setPerf({ available: false, error: "demo" });
-    const vuelta = ++perfVuelta.current;
-    for (const espera of [2000, 5000, 15000, null]) {
-      const pedido = api.loadPerf(rangoPerf()).catch((e) => ({ available: false, error: e.message }));
-      const usar = (r) => { if (r.available) { perfOk.current = true; setPerf(r); } return r; };
-      // Una respuesta que llega tarde también sirve
-      const r = await Promise.race([pedido.then(usar), new Promise((ok) => setTimeout(() => ok({ available: false, error: "Sin respuesta en 15 s" }), 15000))]);
-      if (r.available || perfOk.current || vuelta !== perfVuelta.current) return;
-      console.error("Rendimiento:", r.error);
-      setPerf({ ...r, reintentando: espera != null });
-      if (espera == null) return;
-      await new Promise((ok) => setTimeout(ok, espera));
-      if (perfOk.current || vuelta !== perfVuelta.current) return;
-    }
-  }, []);
-  const perfListo = !!data && !!meRole;
-  useEffect(() => {
-    if (!perfListo) return;
-    perfOk.current = false;
-    reloadPerf();
-    const volver = () => { if (!perfOk.current && navigator.onLine && document.visibilityState === "visible") reloadPerf(); };
-    document.addEventListener("visibilitychange", volver); addEventListener("online", volver);
-    return () => { perfVuelta.current++; document.removeEventListener("visibilitychange", volver); removeEventListener("online", volver); };
-  }, [perfListo, meRole]);
+  // Cambio 28: rendimiento (perf). Se carga aparte y, desde el Cambio 66, al abrir la sección (perf_carga.js).
+  const [perf, reloadPerf] = usePerf(api, { listo: !!data && !!meRole, isMember: meRole === "member", abierta: route.page.startsWith("rendimiento"),
+    personId: data?.profiles.find((p) => p.id === session.user.id)?.person_id });
   // Cambio 49: fotos de Bamboo. URLs firmadas (solo con sesión); se piden de nuevo si cambia la gente o cada 6 h.
   const [fotos, setFotos] = useState({});
   const fotosPedidas = useRef({ clave: "", t: 0 });

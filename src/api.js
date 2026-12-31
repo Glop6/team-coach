@@ -2,6 +2,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { SUPABASE_URL, SUPABASE_KEY } from "./config.js";
 import { quitarDispositivo } from "./avisos.js";
+import { codigoPerf } from "./perf/errores.js";
 
 // Cambio 62: la API entrega como máximo 1000 filas por consulta. Se piden todas, por páginas y con orden fijo.
 const ORDEN = { group_leads: ["group_id", "person_id"] };
@@ -9,6 +10,21 @@ const TABLES = ["groups", "people", "group_leads", "meetings", "insights", "acti
 
 // Cambio 54: en el dispositivo no quedan datos del equipo. Al salir se borran los borradores y la copia local del
 // dashboard (en una baja, también sus ajustes).
+const abrirCopias = () => new Promise((ok, no) => {
+  const r = indexedDB.open("coderoad_dash_db", 1);   // la misma base local del dashboard
+  r.onupgradeneeded = () => r.result.createObjectStore("kv");
+  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+});
+// Lee la copia de Rendimiento de este usuario o, si recibe datos, la guarda
+async function copiaPerf(uid, datos) {
+  const db = await abrirCopias();
+  try {
+    const tx = db.transaction("kv", datos ? "readwrite" : "readonly"), kv = tx.objectStore("kv"), k = `u:${uid}:app:rendimiento`;
+    const p = datos ? kv.put(datos, k) : kv.get(k);
+    await new Promise((ok, no) => { tx.oncomplete = ok; tx.onerror = tx.onabort = () => no(tx.error); });
+    return p.result ?? null;
+  } finally { db.close(); }
+}
 async function limpiarDispositivo(todo) {
   try { for (const k of Object.keys(sessionStorage)) if (k.startsWith("tc-")) sessionStorage.removeItem(k); } catch (_) {}
   try {
@@ -27,7 +43,7 @@ async function limpiarDispositivo(todo) {
 const conLimite = (p) => Promise.race([p, new Promise((ok) => setTimeout(ok, 3000))]);
 
 export function createApi() {
-  let alCerrarAcceso = () => {}, cerrando = false;
+  let alCerrarAcceso = () => {}, cerrando = false, saliendo = false;
   // Cambio 54: si el admin cerró el acceso, la base rechaza todo con ACCESO_CERRADO y la app sale en el momento
   const conAcceso = async (url, opts) => {
     const r = await fetch(url, opts);
@@ -102,10 +118,12 @@ export function createApi() {
     misDispositivos: async () => check(await sb.from("push_subs").select("id,endpoint,dispositivo,created_at").order("created_at")) ?? [],
     quitarPush: async (endpoint) => check(await sb.from("push_subs").delete().eq("endpoint", endpoint)),
     async signIn(email, password) {
+      saliendo = false;
       const { error } = await sb.auth.signInWithPassword({ email, password });
       if (error) throw new Error(error.message === "Invalid login credentials" ? "Correo o contraseña incorrectos." : /banned/i.test(error.message) ? "Tu acceso está desactivado." : error.message);
     },
     async signOut() {
+      saliendo = true;
       await conLimite(Promise.all([quitarDispositivo(this), limpiarDispositivo(false)]));
       await salirAqui();   // Cambio 54: solo este dispositivo; los demás siguen abiertos
     },
@@ -238,37 +256,52 @@ export function createApi() {
         return { available: false, error: e.message };
       }
     },
-    // Cambio 28: rendimiento (datos del Performance Dashboard en el schema perf). Resúmenes por persona y mes
-    // calculados en la base (20_perf_resumen.sql); cada uno recibe solo lo que puede ver.
-    // Cambio 61: si falla, devuelve el error; app.js reintenta y el menú no depende de esta carga.
-    async loadPerf({ desde, desdeHorario }) {
+    // Cambio 28: rendimiento (datos del Performance Dashboard en el schema perf). Cada uno recibe solo lo que puede ver.
+    // Cambio 66: una sola respuesta con los resúmenes ya calculados (49_performance_estable.sql). Con la versión de la copia,
+    // la base contesta { igual: true } si nada cambió. Cada parte que falla viene en "errores" y las demás llegan.
+    async loadPerf({ desde, desdeHorario, version = null, signal }) {
       const pf = sb.schema("perf");
+      const r = await pf.rpc("rendimiento", { p_desde: desde, p_desde_horario: desdeHorario, p_version: version }).abortSignal(signal);
+      if (!r.error) return { available: true, ...r.data };
+      if (r.error.code !== "PGRST202" && r.error.code !== "42883") {
+        const codigo = codigoPerf(r.error, r.status);
+        return { available: false, error: codigo === "PERF-RED" ? "La base no respondió. Revisa tu conexión." : r.error.message, codigo };
+      }
+      // Sin el SQL 49: como antes, una consulta por parte
       const todo = async (q) => {           // pagina de a 1000 filas (límite de la API)
         const out = [];
         for (let i = 0; ; i += 1000) {
-          const data = check(await q().range(i, i + 999));
+          const { data, error, status } = await q().range(i, i + 999).abortSignal(signal);
+          if (error) throw Object.assign(new Error(error.message), { codigo: codigoPerf(error, status) });
           out.push(...(data ?? []));
           if (!data || data.length < 1000) return out;
         }
       };
-      try {
-        const [people, casos, qa, horario] = await Promise.all([
-          todo(() => pf.from("people").select("id, full_name, active, tc_person_id").order("id")),
-          todo(() => pf.rpc("resumen_casos", { p_desde: desde }).order("person_id").order("mes").order("proyecto")),
-          todo(() => pf.rpc("resumen_qa", { p_desde: desde }).order("person_id").order("mes")),
-          todo(() => pf.rpc("resumen_horario", { p_desde: desdeHorario }).order("person_id").order("hora").order("dia")),
-        ]);
-        // Cambio 33: grupos del dashboard para repartir en Primary / SEO / Copywriters (solo lo usa el admin;
-        // a un líder sin permiso de subida la base no le entrega la fila)
-        // Cambio 35: Deliverables Used de Copywriters por persona y mes (sin el SQL 24, una lista vacía)
-        const entregables = await todo(() => pf.rpc("resumen_entregables", { p_desde: desde }).order("person_id").order("mes")).catch(() => []);
-        const equipos = await pf.from("app_settings").select("value").eq("key", "team_config").maybeSingle()
-          .then(({ data }) => data?.value ?? null, () => null);
-        return { available: true, people, casos, qa, horario, entregables, equipos };
-      } catch (e) {
-        return { available: false, error: e.message };
-      }
+      const partes = {
+        people: () => todo(() => pf.from("people").select("id, full_name, active, tc_person_id").order("id")),
+        casos: () => todo(() => pf.rpc("resumen_casos", { p_desde: desde }).order("person_id").order("mes").order("proyecto")),
+        qa: () => todo(() => pf.rpc("resumen_qa", { p_desde: desde }).order("person_id").order("mes")),
+        horario: () => todo(() => pf.rpc("resumen_horario", { p_desde: desdeHorario }).order("person_id").order("hora").order("dia")),
+        // Cambio 35: Deliverables Used de Copywriters por persona y mes
+        entregables: () => todo(() => pf.rpc("resumen_entregables", { p_desde: desde }).order("person_id").order("mes")),
+        // Cambio 33: grupos del dashboard para repartir en Primary / SEO / Copywriters (a un líder sin permiso de subida la base no le entrega la fila)
+        equipos: () => pf.from("app_settings").select("value").eq("key", "team_config").maybeSingle().then(({ data }) => data?.value ?? null),
+      };
+      const out = { available: true, version: null, errores: [] };
+      await Promise.all(Object.entries(partes).map(([seccion, pedir]) => pedir().then((x) => { out[seccion] = x; },
+        (e) => out.errores.push({ seccion, codigo: e.codigo ?? "PERF-SQL", detalle: e.message }))));
+      return out;
     },
+    // Cambio 66: copia de Rendimiento en este dispositivo, por usuario. Se borra al salir (limpiarDispositivo).
+    async perfLeer() {
+      const { data } = await sb.auth.getSession();
+      return data.session ? conLimite(copiaPerf(data.session.user.id)) : null;
+    },
+    async perfGuardar(datos) {
+      const { data } = await sb.auth.getSession();
+      if (data.session && !saliendo && !cerrando) await copiaPerf(data.session.user.id, datos).catch(() => {});
+    },
+    registrarErrores: async (lista) => check(await sb.schema("perf").rpc("registrar_errores", { p_lista: lista })),
     // Cambio 57: coverage, capacidad y rotación. Sin el SQL 40 no aparece y el resto sigue igual.
     async loadCoverage() {
       const d = new Date(), mes = (n) => new Date(Date.UTC(d.getFullYear(), d.getMonth() + n, 1));

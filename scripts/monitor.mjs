@@ -24,7 +24,7 @@ const TABLAS = {
     "suggestion_updates", "suggestions", "translations", "user_seen",
     "app_config", "aviso_prefs", "push_subs", "senales", "uno_a_uno"],
   perf: ["ai_usage", "app_settings", "data_epoch", "import_undo", "people", "qa_categories", "qa_records", "records",
-    "upload_batches", "uploaders"],
+    "upload_batches", "uploaders", "res_casos", "res_qa", "res_horario", "res_entregables", "resumen_pendiente", "errores_carga"],
 };
 const FUNCIONES = ["coach", "ai-proxy", "bamboo-sync", "avisos"];
 

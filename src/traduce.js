@@ -115,7 +115,7 @@ const EXACTAS = {
   "Sesión inválida. Vuelve a iniciar sesión.": "Invalid session. Please sign in again.",
   "Solo Gus (admin) puede usar esta acción.": "Only Gus (admin) can use this action.",
   "Solo Gus puede actualizar desde Bamboo.": "Only Gus can update from Bamboo.",
-  "Sin respuesta en 15 s": "No response in 15 s",
+  "La base no respondió. Revisa tu conexión.": "The database didn't respond. Check your connection.",
   "Falta correr 44_capacidad_unificada.sql en Supabase.": "44_capacidad_unificada.sql still needs to be run in Supabase.",
   "Falta publicar la función bamboo-sync nueva.": "The new bamboo-sync function still needs to be deployed.",
   "Fecha de inicio no válida para cargar el PTO.": "Invalid start date to load PTO.",
