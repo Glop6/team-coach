@@ -1,5 +1,5 @@
 // Compila la app (npm run build): app.js, los manifests y sw.js.
-// sw.js lleva la huella de cada archivo de la app: si algo cambió, la versión cambia y la app avisa "Hay una actualización".
+// sw.js lleva la huella de cada archivo de la app: si algo cambió, la versión cambia y la app se actualiza sola al abrirla o al volver a ella.
 // Para apuntar a una copia local: SUPABASE_URL=… SUPABASE_KEY=… SALIDA=carpeta node scripts/build.mjs
 import { build } from "esbuild";
 import { createHash } from "node:crypto";

@@ -130,53 +130,65 @@ export function createApi() {
       const { error } = await sb.from("user_seen").upsert({ user_id: u.user.id, kind, seen_at: new Date().toISOString() }, { onConflict: "user_id,kind" });
       if (error) throw new Error(error.message);
     },
+    // Cambio 63: todo se pide a la vez (antes, una consulta detrás de otra). Lo opcional sigue sin romper la app si falta su SQL.
     async loadAll() {
-      const res = await Promise.all(
-        TABLES.map((t) => todas(() => (ORDEN[t] ?? ["created_at", "id"]).reduce((q, c) => q.order(c), sb.from(t).select("*"))))
-      );
+      const hace = (dias) => new Date(Date.now() - dias * 86400000).toISOString();
+      const nada = () => ({ data: null, error: { message: "sin respuesta" } });
+      const opc = (q) => Promise.resolve(q).catch(nada);
+      // Cambio 47: asignaciones temporales. Sin el SQL 31, la función no aparece y todo sigue igual.
+      const asignaciones = async () => {
+        const [{ data: as, error: ase }, { data: puede }] = await Promise.all([
+          todasOpc(() => sb.from("asignaciones").select("*").gte("hasta", hace(120).slice(0, 10)).order("desde", { ascending: false }).order("id")), opc(sb.rpc("can_assign"))]);
+        const asig = { available: !ase, lista: as ?? [], puede: !ase && !!puede, proyectos: [], personas: [] };
+        if (asig.puede) {
+          // Cambio 51: ¿ya existe la hora de inicio? Sin el SQL 34, el formulario no la pide.
+          const [{ data: pr }, { data: ps }, hora] = await Promise.all([
+            sb.from("asignacion_proyectos").select("*").order("orden").order("nombre"), sb.rpc("personas_para_asignar"), sb.from("asignaciones").select("hora_inicio").limit(1)]);
+          asig.proyectos = pr ?? []; asig.personas = ps ?? []; asig.conHora = !hora.error;
+        }
+        return asig;
+      };
+      const [res, inc, us, ac, mm, fb, nv, asig, cf, uu, fe, en, pg, lids, shared] = await Promise.all([
+        Promise.all(TABLES.map((t) => todas(() => (ORDEN[t] ?? ["created_at", "id"]).reduce((q, c) => q.order(c), sb.from(t).select("*"))))),
+        todasOpc(() => sb.from("incidents").select("*").order("occurred_on", { ascending: false }).order("created_at", { ascending: false }).order("id")),
+        opc(sb.from("user_seen").select("*")),
+        todasOpc(() => sb.from("action_comments").select("*").order("created_at").order("id")),
+        opc(sb.rpc("my_meetings")),
+        todasOpc(() => sb.from("ai_feedback").select("*").gte("created_at", hace(90)).order("created_at", { ascending: false }).order("id")),
+        todasOpc(() => sb.from("bamboo_novedades").select("*").order("detected_at", { ascending: false }).order("bamboo_id")),
+        asignaciones(),
+        opc(sb.from("app_config").select("value").eq("key", "avisos").maybeSingle()),
+        opc(sb.from("uno_a_uno").select("*").order("fecha")),
+        todasOpc(() => sb.from("feedback").select("*").order("created_at", { ascending: false }).order("id")),
+        opc(sb.from("feedback_encuesta").select("*")),
+        opc(sb.from("preps_grupales").select("id").limit(1)),
+        opc(sb.rpc("lead_ids")),
+        opc(sb.rpc("shared_meetings")),
+      ]);
       const out = {};
       TABLES.forEach((t, i) => (out[t] = res[i]));
       // Incidencias (Cambio 18): si la tabla aún no existe, la app sigue igual
-      { const { data: inc, error: ie } = await todasOpc(() => sb.from("incidents").select("*").order("occurred_on", { ascending: false }).order("created_at", { ascending: false }).order("id"));
-        out.incidents = ie ? [] : inc ?? []; out.incidents_error = ie ? ie.message : null; }
+      out.incidents = inc.data ?? []; out.incidents_error = inc.error?.message ?? null;
       // Campanita (Cambio 19): hasta cuándo revisé cada sección. Sin la tabla, todo sigue igual.
-      { const { data: us, error: ue } = await sb.from("user_seen").select("*"); out.user_seen = ue ? [] : us ?? []; out.user_seen_error = ue ? ue.message : null; }
+      out.user_seen = us.data ?? []; out.user_seen_error = us.error?.message ?? null;
       // Cambio 20: comentarios en pendientes y "mis reuniones" (solo personas del equipo). Sin el SQL, todo sigue igual.
-      { const { data: ac, error: ae } = await todasOpc(() => sb.from("action_comments").select("*").order("created_at").order("id")); out.action_comments = ae ? [] : ac ?? []; out.action_comments_error = ae ? ae.message : null; }
-      { const { data: mm, error: me } = await sb.rpc("my_meetings"); out.my_meetings = me ? [] : mm ?? []; }
+      out.action_comments = ac.data ?? []; out.action_comments_error = ac.error?.message ?? null;
+      out.my_meetings = mm.data ?? [];
       // Cambio 44: qué sugerencias de la IA aceptó o rechazó cada líder (últimos 90 días). Sin el SQL 30, queda vacío.
-      { const desde = new Date(Date.now() - 90 * 86400000).toISOString();
-        const { data: fb, error: fe } = await todasOpc(() => sb.from("ai_feedback").select("*").gte("created_at", desde).order("created_at", { ascending: false }).order("id"));
-        out.ai_feedback = fe ? [] : fb ?? []; }
+      out.ai_feedback = fb.data ?? [];
       // Cambio 52: personas nuevas o que salieron de Bamboo (solo el admin recibe filas). Sin el SQL 35, queda vacío.
-      { const { data: nv, error: ne } = await todasOpc(() => sb.from("bamboo_novedades").select("*").order("detected_at", { ascending: false }).order("bamboo_id")); out.novedades = ne ? [] : nv ?? []; }
-      // Cambio 47: asignaciones temporales. Sin el SQL 31, la función no aparece y todo sigue igual.
-      { const desde = new Date(Date.now() - 120 * 86400000).toISOString().slice(0, 10);
-        const { data: as, error: ase } = await todasOpc(() => sb.from("asignaciones").select("*").gte("hasta", desde).order("desde", { ascending: false }).order("id"));
-        const { data: puede } = ase ? { data: false } : await sb.rpc("can_assign").then((r) => r, () => ({ data: false }));
-        out.asig = { available: !ase, lista: as ?? [], puede: !!puede, proyectos: [], personas: [] };
-        if (!ase && puede) {
-          const [{ data: pr }, { data: ps }] = await Promise.all([
-            sb.from("asignacion_proyectos").select("*").order("orden").order("nombre"),
-            sb.rpc("personas_para_asignar"),
-          ]);
-          out.asig.proyectos = pr ?? []; out.asig.personas = ps ?? [];
-          // Cambio 51: ¿ya existe la hora de inicio? Sin el SQL 34, el formulario no la pide.
-          out.asig.conHora = !(await sb.from("asignaciones").select("hora_inicio").limit(1)).error;
-        } }
+      out.novedades = nv.data ?? [];
+      out.asig = asig;
       // Cambio 54: quién ya tiene los avisos y los próximos 1:1 de este líder. Sin el SQL 37, quedan en null y no aparecen.
-      { const [{ data: cf, error: ce }, { data: uu, error: uue }] = await Promise.all([sb.from("app_config").select("value").eq("key", "avisos").maybeSingle(), sb.from("uno_a_uno").select("*").order("fecha")]);
-        out.avisos_config = ce ? null : cf?.value ?? null; out.uno_a_uno = uue ? null : uu ?? []; }
+      out.avisos_config = cf.data?.value ?? null; out.uno_a_uno = uu.error ? null : uu.data ?? [];
       // Cambio 55: feedback (cada quien el suyo; el admin, todo) y encuesta de la primera semana. Sin el SQL 38, quedan en null y no aparecen.
-      { const [{ data: fb, error: fe }, { data: en, error: ee }] = await Promise.all([todasOpc(() => sb.from("feedback").select("*").order("created_at", { ascending: false }).order("id")), sb.from("feedback_encuesta").select("*")]);
-        out.feedback = fe ? null : fb ?? []; out.feedback_encuesta = ee ? null : en ?? []; }
+      out.feedback = fe.error ? null : fe.data ?? []; out.feedback_encuesta = en.error ? null : en.data ?? [];
       // Cambio 56: preparación de reuniones grupales. Sin el SQL 39 no aparece.
-      out.prep_grupal = !(await sb.from("preps_grupales").select("id").limit(1)).error;
+      out.prep_grupal = !pg.error;
       // Quiénes son líderes (aunque no sean de mis grupos)
-      try { const { data: lids } = await sb.rpc("lead_ids"); out.lead_ids = (lids ?? []).map((x) => (typeof x === "string" ? x : x.lead_ids ?? Object.values(x)[0])); } catch (_) { out.lead_ids = []; }
+      out.lead_ids = (lids.data ?? []).map((x) => (typeof x === "string" ? x : x.lead_ids ?? Object.values(x)[0]));
       // Reuniones que Gus compartió con un lead: solo resumen y temas
-      const { data: shared } = await sb.rpc("shared_meetings");
-      for (const m of shared ?? []) {
+      for (const m of shared.data ?? []) {
         if (!out.meetings.some((x) => x.id === m.id))
           out.meetings.push({ ...m, shared: true, analysis: m.next_topics ? { next_meeting_topics: m.next_topics } : null });
       }

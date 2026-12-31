@@ -59,6 +59,8 @@ Este repo es público: aquí no van nombres, correos ni datos del equipo. Esos d
    | `41_areas.sql` (después del 40 y antes de publicar la app) | 58 · tabla de áreas y prioridades de cada persona | pendiente |
    | `42_tips_pedidos.sql` (después del 41 y antes de publicar `coach` y la app; si se repite el 37, el 40 o el 41, hay que repetir este) | 59 · Tips & Tricks y Request Log | pendiente |
    | `44_capacidad_unificada.sql` (después del 43 y antes de publicar `bamboo-sync`, `coach` y la app) | 61 · una sola definición de capacidad y equipos de la vista del cliente | pendiente |
+   | `45_subidas_seguras.sql` (después del 44 y antes de publicar la app) | 62 · subidas que no quedan a medias | pendiente |
+   | `46_panel_rapido.sql` (después del 45 y antes de publicar `bamboo-sync` y la app; si se repite el 44, hay que repetir este) | 63 · panel rápido, feriado movido dentro del mes y fecha de ingreso desde Bamboo | pendiente |
 
 3. **Exponer el esquema `perf`** en la API (Settings → API → Exposed schemas).
 4. **Cargar los datos del dashboard** en `perf`: `supabase/carga/LEEME.md`. Los ajustes con nombres del equipo (`app_settings.team_config`) están en un SQL privado.
@@ -93,6 +95,16 @@ Un SQL nuevo lleva el siguiente número libre y empieza con un encabezado que di
 - En Capacity, dos checks cambian solo esa pestaña y no se guardan: descontar PTO y feriados (activado) e incluir reworks (desactivado).
 - `bamboo-sync` mantiene el PTO desde el mes anterior. Lo de antes se carga una vez en *Reglas → Actualización y enlaces*.
 - *Coverage → Vista para el cliente → Ajustes*: grupos y personas que aparecen. Todo empieza desmarcado y vive solo en la base.
+
+## Panel rápido, feriados y actualizaciones (Cambio 63)
+
+- **Panel de Performance:** al abrir baja solo el mes en curso y los dos anteriores. Los meses más viejos se piden cuando hacen falta: un filtro de fechas, otro mes en Monthly o QA, "Months to show", una subida (siempre se compara con todo lo guardado) o *Load full history*. Mientras tanto, la tendencia de 6 meses y las listas de meses salen de un resumen que calcula la base (`perf.panel_resumen`).
+- La copia local guarda solo esos tres meses. Sin el SQL 46, el panel sigue funcionando y carga como antes.
+- Las librerías del panel están en `dashboard/vendor/`, con versión fija. La de Excel se carga solo al subir o exportar.
+- **Líderes en la capacidad:** cuentan en su grupo, igual en Capacity y en By Groups. Quedan fuera solo si su área primaria (*Coverage → Tabla de áreas*) es únicamente Lead o Reports. En las dos pestañas, un mes sin trabajo de una persona no le suma horas disponibles.
+- **Feriado movido:** a un día hábil del mismo mes que no haya pasado, antes o después. Lo valida la base. Si no queda ninguno, se avisa al líder, que decide y puede elegir cualquier día hábil de ese mes.
+- **Versión nueva:** entra sola al abrir la app o al volver después de 10 minutos. Si hay una ventana abierta o algo escrito sin guardar, no recarga y queda el botón "Actualizar".
+- **Fecha de ingreso:** `bamboo-sync` la guarda en `bamboo_ingresos` y se usa cuando en Settings está vacía. La escrita a mano manda. El % de jornada es manual.
 
 ## Respaldos y exportaciones
 

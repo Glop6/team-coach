@@ -2,7 +2,7 @@
 //  Cambio 54: service worker (se compila a sw.js en la raíz con "npm run build")
 //  · Guarda SOLO los archivos de la app (lista ARCHIVOS, con su huella). Nunca datos: lo que va a Supabase
 //    y la carpeta dashboard/ pasan directo a la red.
-//  · Una versión nueva se instala aparte y espera: entra cuando la persona pulsa "Actualizar".
+//  · Una versión nueva se instala aparte y espera: entra sola al abrir la app o al volver después de un rato, o con el botón "Actualizar" (src/instalar.js).
 //  · Recibe los avisos (push), los muestra y abre la app en el lugar correcto.
 // =====================================================================
 import { SUPABASE_URL } from "./config.js";
